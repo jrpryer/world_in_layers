@@ -16,6 +16,7 @@ import io.github.jrpryer.worldinlayers.layers.LayerDescriptor;
 import io.github.jrpryer.worldinlayers.layers.LayerQuery;
 import io.github.jrpryer.worldinlayers.layers.LayerRegistry;
 import io.github.jrpryer.worldinlayers.layers.LayerUnavailableException;
+import io.github.jrpryer.worldinlayers.visibility.Visibility;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -45,10 +46,12 @@ class CountryController {
 
 	private final ReferenceLists lists;
 	private final LayerRegistry registry;
+	private final Visibility visibility;
 
-	CountryController(ReferenceLists lists, LayerRegistry registry) {
+	CountryController(ReferenceLists lists, LayerRegistry registry, Visibility visibility) {
 		this.lists = lists;
 		this.registry = registry;
+		this.visibility = visibility;
 	}
 
 	/**
@@ -72,16 +75,22 @@ class CountryController {
 		String name = lists.countries().stream().filter(c -> c.iso().equals(code)).map(Country::name).findFirst().orElse(null);
 		List<LeaderInfo> leaders = !position.isPresent() ? List.of() : lists.leaders().stream()
 				.filter(l -> l.countries().contains(code))
+				.filter(l -> !visibility.isHidden(Visibility.LEADERS, l.wikidata()))
 				.map(l -> new LeaderInfo(l.name(), l.roles(), l.wikidata()))
 				.toList();
 
 		YearMonth now = YearMonth.now(ZoneOffset.UTC);
 		List<CountrySection> sections = new ArrayList<>();
 		for (LayerDescriptor descriptor : registry.descriptors()) {
+			// a hidden layer, or this country hidden in that layer, contributes nothing
+			if (visibility.isLayerHidden(descriptor.id()) || visibility.isHidden(descriptor.id(), code)) {
+				continue;
+			}
 			DataLayer layer = registry.find(descriptor.id()).orElseThrow();
 			try {
-				LayerQuery query = LayerQuery.resolve(descriptor, at, key -> params.get(descriptor.id() + "." + key), now);
-				Optional<CountrySection> section = layer.countrySection(code, query);
+				LayerQuery query = LayerQuery.resolve(descriptor, at, key -> params.get(descriptor.id() + "." + key), now)
+						.withHidden(visibility.hiddenIn(descriptor.id()));
+				Optional<CountrySection> section = layer.countrySection(code, query).map(visibility::filter);
 				section.ifPresent(sections::add);
 			}
 			catch (IllegalArgumentException | LayerUnavailableException e) {

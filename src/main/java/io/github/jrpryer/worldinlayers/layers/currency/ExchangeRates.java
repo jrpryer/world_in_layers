@@ -81,6 +81,16 @@ public class ExchangeRates {
 		this.offline = offline;
 	}
 
+	/** Fetch again on the next request, even if the cached rates are less than 6 hours old. */
+	public synchronized void expire() {
+		fetchedAt = Instant.EPOCH;
+	}
+
+	/** True when rates are switched off ({@code currency.rates.offline}). */
+	public boolean offline() {
+		return offline;
+	}
+
 	/** @throws LayerUnavailableException if no source has ever answered (or offline) */
 	public synchronized Rates current() {
 		if (offline) {

@@ -14,6 +14,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.LinkedHashSet;
 import java.util.TreeMap;
 
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -29,6 +31,7 @@ import org.w3c.dom.NodeList;
  *   java scripts/PrepareMapData.java borders    (country shapes only)
  *   java scripts/PrepareMapData.java languages  (languages only)
  *   java scripts/PrepareMapData.java currencies (currencies only)
+ *   java scripts/PrepareMapData.java places     (subdivisions + the search index; needs the borders first)
  *
  * Outputs:
  *   src/main/resources/static/data/countries-110m.json   Natural Earth 1:110m countries (world view)
@@ -66,6 +69,401 @@ public class PrepareMapData {
 		if (what.equals("all") || what.equals("currencies")) {
 			prepareCurrencies();
 		}
+		if (what.equals("all") || what.equals("places")) {
+			preparePlaces();
+		}
+	}
+
+	// ------------------------------------------------------------------ subdivisions and the search gazetteer
+
+	/** Douglas-Peucker tolerance for subdivision outlines, in degrees (~2 km): under 2 pixels at the closest zoom. */
+	static final double SUBDIVISION_TOLERANCE = 0.02;
+
+	/**
+	 * Writes static/data/subdivisions.json (states, provinces, counties... with their region and country) and
+	 * static/data/places.json, the search index: countries, subdivisions and their regions (e.g. Scotland,
+	 * Canary Islands), cities, and named geographic features (mountain ranges, deserts, seas, lakes, rivers,
+	 * peaks). The index holds names and positions/extents only; no outlines.
+	 */
+	@SuppressWarnings("unchecked")
+	static void preparePlaces() throws Exception {
+		List<List<Object>> places = new ArrayList<>();
+
+		// countries, from the already prepared 1:50m file
+		Map<String, Object> countries = (Map<String, Object>) Json.parse(
+				Files.readString(Path.of("src", "main", "resources", "static", "data", "countries-50m.json")));
+		Map<String, String> countryNames = new LinkedHashMap<>();
+		for (Object f : (List<Object>) countries.get("features")) {
+			Map<String, Object> props = (Map<String, Object>) ((Map<String, Object>) f).get("properties");
+			double[] box = bbox(((Map<String, Object>) f).get("geometry"));
+			String code = str(props, "code");
+			countryNames.put(code, str(props, "name"));
+			places.add(place(str(props, "name"), "country", "", code, str(props, "iso"), center(box), box, 0));
+		}
+
+		// subdivisions (admin level 1): outlines for the map, plus search entries for each and for their regions
+		Map<String, Object> admin1 = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_admin_1_states_provinces.geojson"));
+		StringBuilder out = new StringBuilder("{\"type\":\"FeatureCollection\",\"source\":")
+				.append(Json.quote("Natural Earth " + NATURAL_EARTH_VERSION + " ne_10m_admin_1_states_provinces (public domain), simplified by scripts/PrepareMapData.java"))
+				.append(",\"features\":[");
+		Map<String, double[]> groupBoxes = new LinkedHashMap<>();
+		Map<String, String[]> groupInfo = new LinkedHashMap<>();
+		int written = 0;
+		for (Object f : (List<Object>) admin1.get("features")) {
+			Map<String, Object> feature = (Map<String, Object>) f;
+			Map<String, Object> props = (Map<String, Object>) feature.get("properties");
+			String iso = str(props, "iso_a2");
+			if (iso == null || !iso.matches("[A-Z]{2}")) {
+				continue;
+			}
+			String name = firstNonBlank(str(props, "name_en"), str(props, "name"));
+			if (name == null) {
+				continue;
+			}
+			String type = firstNonBlank(str(props, "type_en"), str(props, "type"), "Subdivision");
+			String country = countryNames.getOrDefault(iso, firstNonBlank(str(props, "admin"), iso));
+			String region = blankToNull(str(props, "region"));
+			if (region != null) {
+				region = region.replaceAll("\\bIs\\.(?=$|\\s)", "Islands"); // "Canary Is." -> "Canary Islands"
+			}
+			String unit = blankToNull(str(props, "geonunit"));
+			if (unit != null && unit.equals(str(props, "admin"))) {
+				unit = null; // only keep units that differ from the country, e.g. Scotland within the UK
+			}
+			if (region != null && (region.equals(name) || region.equals(unit) || region.equals(str(props, "admin")) || vague(region))) {
+				region = null;
+			}
+			Object geometry = simplifyGeometry((Map<String, Object>) feature.get("geometry"), SUBDIVISION_TOLERANCE, 3);
+			if (geometry == null) {
+				continue;
+			}
+			String code = firstNonBlank(str(props, "adm1_code"), iso + "-" + name);
+			Map<String, Object> keep = new LinkedHashMap<>();
+			keep.put("code", code);
+			keep.put("name", name);
+			keep.put("type", type);
+			keep.put("region", region);
+			keep.put("unit", unit);
+			keep.put("iso", iso);
+			keep.put("country", country);
+			keep.put("wikidata", blankToNull(str(props, "wikidataid")));
+			if (written++ > 0) {
+				out.append(',');
+			}
+			out.append("{\"type\":\"Feature\",\"id\":").append(Json.quote(code))
+					.append(",\"properties\":").append(Json.write(keep))
+					.append(",\"geometry\":").append(Json.write(geometry)).append('}');
+
+			double[] box = bbox(geometry);
+			String parent = (unit != null ? unit + ", " : region != null ? region + ", " : "") + country;
+			places.add(place(name, kindOf(type), parent, code, iso, center(box), box, 2));
+			for (String group : new String[] { unit, region }) {
+				if (group != null) {
+					String key = iso + "|" + group;
+					groupBoxes.merge(key, box, PrepareMapData::union);
+					groupInfo.putIfAbsent(key, new String[] { group, iso, country, group == unit ? "country within " + country : "region" });
+				}
+			}
+		}
+		out.append("]}");
+		Path subdivisions = Path.of("src", "main", "resources", "static", "data", "subdivisions.json");
+		Files.writeString(subdivisions, out, StandardCharsets.UTF_8);
+		System.out.printf("Wrote %d subdivisions to %s (%,d KB)%n", written, subdivisions, Files.size(subdivisions) / 1024);
+
+		groupBoxes.forEach((key, box) -> {
+			String[] info = groupInfo.get(key);
+			String kind = info[3].startsWith("country within") ? "country" : "region";
+			places.add(place(info[0], kind, info[3].startsWith("country within") ? info[2] + " (constituent country)" : info[2],
+					"group:" + key, info[1], center(box), box, 1));
+		});
+
+		// cities
+		Map<String, Object> cities = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_populated_places_simple.geojson"));
+		for (Object f : (List<Object>) cities.get("features")) {
+			Map<String, Object> props = (Map<String, Object>) ((Map<String, Object>) f).get("properties");
+			List<Object> xy = (List<Object>) ((Map<String, Object>) ((Map<String, Object>) f).get("geometry")).get("coordinates");
+			String name = firstNonBlank(str(props, "nameascii"), str(props, "name"));
+			String display = firstNonBlank(str(props, "name"), name);
+			String iso = str(props, "iso_a2");
+			String cls = String.valueOf(props.get("featurecla"));
+			double pop = props.get("pop_max") instanceof Number n ? n.doubleValue() : 0;
+			String kind = cls.contains("Admin-0 capital") ? "capital city" : "city";
+			String state = firstNonBlank(str(props, "adm1name"));
+			String country = firstNonBlank(str(props, "adm0name"));
+			String parent = state == null ? (country == null ? "" : country) : country == null ? state : state + ", " + country;
+			places.add(place(display, kind, parent, null, iso != null && iso.matches("[A-Z]{2}") ? iso : null,
+					new double[] { round(((Number) xy.get(0)).doubleValue(), 3), round(((Number) xy.get(1)).doubleValue(), 3) },
+					null, kind.equals("capital city") ? 3 : 4, (long) pop));
+		}
+
+		// geographic features
+		addFeatures(places, "ne_10m_geography_regions_polys", true);
+		addFeatures(places, "ne_10m_geography_marine_polys", true);
+		addFeatures(places, "ne_10m_geography_regions_points", false);
+		addFeatures(places, "ne_10m_geography_regions_elevation_points", false);
+		addFeatures(places, "ne_10m_lakes", true);
+		addFeatures(places, "ne_10m_rivers_lake_centerlines", true);
+
+		StringBuilder index = new StringBuilder();
+		index.append("{\"source\":").append(Json.quote("Natural Earth " + NATURAL_EARTH_VERSION + " (public domain), indexed by scripts/PrepareMapData.java"))
+				.append(",\"fields\":[\"name\",\"kind\",\"parent\",\"code\",\"iso\",\"lon\",\"lat\",\"bbox\",\"rank\",\"population\"]")
+				.append(",\"places\":[");
+		for (int i = 0; i < places.size(); i++) {
+			if (i > 0) {
+				index.append(",\n");
+			}
+			index.append(Json.write(places.get(i)));
+		}
+		index.append("]}");
+		Path target = Path.of("src", "main", "resources", "static", "data", "places.json");
+		Files.writeString(target, index, StandardCharsets.UTF_8);
+		System.out.printf("Wrote %d searchable places to %s (%,d KB)%n", places.size(), target, Files.size(target) / 1024);
+	}
+
+	/** Named features from one Natural Earth file; rivers and other lines with the same name nearby are merged. */
+	@SuppressWarnings("unchecked")
+	static void addFeatures(List<List<Object>> places, String file, boolean extent) throws Exception {
+		Map<String, Object> data = (Map<String, Object>) Json.parse(download(NE_URL + file + ".geojson"));
+		record Group(String name, String kind, String detail, double[] box, int rank) {
+		}
+		List<Group> groups = new ArrayList<>();
+		for (Object f : (List<Object>) data.get("features")) {
+			Map<String, Object> feature = (Map<String, Object>) f;
+			// some Natural Earth files use UPPERCASE property names
+			Map<String, Object> props = new LinkedHashMap<>();
+			((Map<String, Object>) feature.get("properties")).forEach((k, v) -> props.put(k.toLowerCase(Locale.ROOT), v));
+			if (feature.get("geometry") == null) {
+				continue;
+			}
+			String kind = kindOf(String.valueOf(props.getOrDefault("featurecla", "feature")));
+			String detail = "";
+			Object elevation = props.get("elevation");
+			if (elevation instanceof Number n && n.doubleValue() > 0) {
+				detail = String.format(Locale.ENGLISH, "%,d m", n.longValue());
+			}
+			double[] box = bbox(feature.get("geometry"));
+			int rank = props.get("scalerank") instanceof Number n ? 5 + n.intValue() : 10;
+			// Index both the main and the English name when they differ: "Lake Victoria" is "Nyanza" in name_en,
+			// while "Pentecost" is "Pentecost Island" there.
+			Set<String> names = new LinkedHashSet<>();
+			for (String candidate : new String[] { str(props, "name"), str(props, "name_en") }) {
+				String clean = firstNonBlank(candidate);
+				if (clean != null) {
+					names.add(clean);
+				}
+			}
+			for (String name : names) {
+				Group near = null;
+				for (Group g : groups) {
+					if (g.name().equals(name) && g.kind().equals(kind) && near(g.box(), box, 5)) {
+						near = g;
+						break;
+					}
+				}
+				if (near != null) {
+					groups.set(groups.indexOf(near), new Group(name, kind, detail, union(near.box(), box), Math.min(near.rank(), rank)));
+				}
+				else {
+					groups.add(new Group(name, kind, detail, box, rank));
+				}
+			}
+		}
+		for (Group g : groups) {
+			places.add(place(g.name(), g.kind(), g.detail(), null, null, center(g.box()), extent ? g.box() : null, g.rank()));
+		}
+		System.out.printf("  %s: %d named features%n", file, groups.size());
+	}
+
+	/** Regions named only by a compass direction ("South", "Northeast") say little on their own; they are skipped. */
+	static final Set<String> COMPASS_WORDS = Set.of("north", "south", "east", "west", "northeast", "northwest",
+			"southeast", "southwest", "central", "midwest", "centre", "center", "northern", "southern", "eastern", "western");
+
+	static boolean vague(String region) {
+		for (String word : region.toLowerCase(Locale.ROOT).split("[\\s-]+")) {
+			if (!COMPASS_WORDS.contains(word)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	static String kindOf(String featureClass) {
+		String c = featureClass.toLowerCase(Locale.ROOT).strip();
+		if (c.contains("|")) {
+			c = c.substring(0, c.indexOf('|')); // "commune|municipality" -> "commune"
+		}
+		return switch (c) {
+			case "range/mtn" -> "mountain range";
+			case "pen/cape" -> "peninsula";
+			case "mountain", "peak" -> "peak";
+			case "lake centerline" -> "river";
+			case "alkaline lake" -> "lake";
+			default -> c;
+		};
+	}
+
+	static List<Object> place(String name, String kind, String parent, String code, String iso, double[] lonLat, double[] box, int rank) {
+		return place(name, kind, parent, code, iso, lonLat, box, rank, 0);
+	}
+
+	static List<Object> place(String name, String kind, String parent, String code, String iso, double[] lonLat, double[] box,
+			int rank, long population) {
+		List<Object> p = new ArrayList<>();
+		p.add(name);
+		p.add(kind);
+		p.add(parent == null ? "" : parent);
+		p.add(code);
+		p.add(iso);
+		p.add(round(lonLat[0], 3));
+		p.add(round(lonLat[1], 3));
+		p.add(box == null ? null : List.of(round(box[0], 2), round(box[1], 2), round(box[2], 2), round(box[3], 2)));
+		p.add((double) rank);
+		p.add((double) population);
+		return p;
+	}
+
+	@SuppressWarnings("unchecked")
+	static double[] bbox(Object geometry) {
+		double[] box = { 180, 90, -180, -90 };
+		walk(((Map<String, Object>) geometry).get("coordinates"), box);
+		return box;
+	}
+
+	@SuppressWarnings("unchecked")
+	static void walk(Object node, double[] box) {
+		List<Object> list = (List<Object>) node;
+		if (!list.isEmpty() && list.get(0) instanceof Number) {
+			double x = ((Number) list.get(0)).doubleValue();
+			double y = ((Number) list.get(1)).doubleValue();
+			box[0] = Math.min(box[0], x);
+			box[1] = Math.min(box[1], y);
+			box[2] = Math.max(box[2], x);
+			box[3] = Math.max(box[3], y);
+			return;
+		}
+		for (Object child : list) {
+			walk(child, box);
+		}
+	}
+
+	static double[] union(double[] a, double[] b) {
+		return new double[] { Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3]) };
+	}
+
+	static boolean near(double[] a, double[] b, double degrees) {
+		return a[0] - degrees <= b[2] && b[0] - degrees <= a[2] && a[1] - degrees <= b[3] && b[1] - degrees <= a[3];
+	}
+
+	static double[] center(double[] box) {
+		return new double[] { (box[0] + box[2]) / 2, (box[1] + box[3]) / 2 };
+	}
+
+	static String firstNonBlank(String... values) {
+		for (String v : values) {
+			if (v != null && !v.isBlank() && !v.equals("-99")) {
+				return v.strip();
+			}
+		}
+		return null;
+	}
+
+	static String blankToNull(String v) {
+		return firstNonBlank(v);
+	}
+
+	/** Douglas-Peucker on each ring, then rounding; rings that collapse are dropped. */
+	@SuppressWarnings("unchecked")
+	static Object simplifyGeometry(Map<String, Object> geometry, double tolerance, int decimals) {
+		if (geometry == null) {
+			return null;
+		}
+		String type = (String) geometry.get("type");
+		List<Object> polygons = type.equals("Polygon") ? List.of(geometry.get("coordinates"))
+				: type.equals("MultiPolygon") ? (List<Object>) geometry.get("coordinates") : List.of();
+		List<Object> kept = new ArrayList<>();
+		for (Object polygon : polygons) {
+			List<Object> rings = new ArrayList<>();
+			for (Object ring : (List<Object>) polygon) {
+				List<double[]> pts = new ArrayList<>();
+				for (Object p : (List<Object>) ring) {
+					List<Object> xy = (List<Object>) p;
+					pts.add(new double[] { ((Number) xy.get(0)).doubleValue(), ((Number) xy.get(1)).doubleValue() });
+				}
+				List<double[]> simple = douglasPeucker(pts, tolerance);
+				List<Object> out = new ArrayList<>();
+				double[] last = null;
+				for (double[] p : simple) {
+					double[] r = { round(p[0], decimals), round(p[1], decimals) };
+					if (last == null || last[0] != r[0] || last[1] != r[1]) {
+						out.add(List.of(r[0], r[1]));
+						last = r;
+					}
+				}
+				if (out.size() >= 4) {
+					rings.add(out);
+				}
+				else if (rings.isEmpty()) {
+					break; // the outer ring vanished at this scale
+				}
+			}
+			if (!rings.isEmpty()) {
+				kept.add(rings);
+			}
+		}
+		if (kept.isEmpty()) {
+			return null;
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("type", kept.size() == 1 ? "Polygon" : "MultiPolygon");
+		out.put("coordinates", kept.size() == 1 ? kept.get(0) : kept);
+		return out;
+	}
+
+	static List<double[]> douglasPeucker(List<double[]> pts, double tolerance) {
+		int n = pts.size();
+		if (n < 4) {
+			return pts;
+		}
+		boolean[] keep = new boolean[n];
+		keep[0] = true;
+		keep[n - 1] = true;
+		java.util.ArrayDeque<int[]> stack = new java.util.ArrayDeque<>();
+		stack.push(new int[] { 0, n - 1 });
+		while (!stack.isEmpty()) {
+			int[] span = stack.pop();
+			double max = -1;
+			int index = -1;
+			for (int i = span[0] + 1; i < span[1]; i++) {
+				double d = distance(pts.get(i), pts.get(span[0]), pts.get(span[1]));
+				if (d > max) {
+					max = d;
+					index = i;
+				}
+			}
+			if (index > 0 && max > tolerance) {
+				keep[index] = true;
+				stack.push(new int[] { span[0], index });
+				stack.push(new int[] { index, span[1] });
+			}
+		}
+		List<double[]> out = new ArrayList<>();
+		for (int i = 0; i < n; i++) {
+			if (keep[i]) {
+				out.add(pts.get(i));
+			}
+		}
+		return out;
+	}
+
+	/** Distance from p to segment a-b (to point a when a and b coincide, as for a closed ring's ends). */
+	static double distance(double[] p, double[] a, double[] b) {
+		double dx = b[0] - a[0];
+		double dy = b[1] - a[1];
+		double len = dx * dx + dy * dy;
+		double t = len == 0 ? 0 : Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len));
+		double x = a[0] + t * dx - p[0];
+		double y = a[1] + t * dy - p[1];
+		return Math.sqrt(x * x + y * y);
 	}
 
 	// ------------------------------------------------------------------ currencies
@@ -364,6 +762,21 @@ public class PrepareMapData {
 		out.append("\nlanguages:\n");
 		for (String code : used.keySet()) {
 			out.append("  ").append(Json.quote(code)).append(": ").append(Json.quote(names.getOrDefault(code, code))).append('\n');
+		}
+
+		// English names of every territory, including ones that aren't sovereign states (e.g. Puerto Rico)
+		Map<String, String> territoryNames = new TreeMap<>();
+		NodeList territoryNodes = english.getElementsByTagName("territory");
+		for (int i = 0; i < territoryNodes.getLength(); i++) {
+			Element e = (Element) territoryNodes.item(i);
+			String type = e.getAttribute("type");
+			if (e.getParentNode().getNodeName().equals("territories") && !e.hasAttribute("alt") && type.matches("[A-Z]{2}")) {
+				territoryNames.put(type, e.getTextContent().strip());
+			}
+		}
+		out.append("\nterritoryNames:\n");
+		for (String code : spoken.keySet()) {
+			out.append("  ").append(Json.quote(code)).append(": ").append(Json.quote(territoryNames.getOrDefault(code, code))).append('\n');
 		}
 
 		Path target = Path.of("src", "main", "resources", "data", "territory-languages.yml");

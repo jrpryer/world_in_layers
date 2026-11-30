@@ -83,40 +83,38 @@ class ApiTest {
 		mvc = MockMvcBuilders.webAppContextSetup(context).build();
 	}
 
-	// ---------------------------------------------------------------- classifier
+	// ---------------------------------------------------------------- the Update button
 
 	@Test
-	void classifiesAHeadline() throws Exception {
-		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
-						.content("{\"title\":\"Central bank raises interest rates\",\"homeCountry\":\"br\"}"))
+	void updateButtonHasASiteWideCooldown() throws Exception {
+		// news collection and exchange rates are switched off in tests, so this never touches the internet
+		mvc.perform(post("/api/refresh"))
 				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.tier").value("GLOBAL"))
-				.andExpect(jsonPath("$.hits[*].list").value(hasItem("finance")));
+				.andExpect(jsonPath("$.nextUpdateAt").exists());
+		mvc.perform(post("/api/refresh"))
+				.andExpect(status().isTooManyRequests())
+				.andExpect(jsonPath("$.detail").value(org.hamcrest.Matchers.containsString("next update is available in")))
+				.andExpect(jsonPath("$.nextUpdateAt").exists());
+		mvc.perform(get("/api/status"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.nextUpdateAt").exists())
+				.andExpect(jsonPath("$.cooldownMinutes").value(15));
 	}
 
-	@Test
-	void rejectsUnknownCountry() throws Exception {
-		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
-						.content("{\"title\":\"Anything\",\"homeCountry\":\"XX\"}"))
-				.andExpect(status().isBadRequest());
-	}
+	// ---------------------------------------------------------------- admin tools are absent
 
 	@Test
-	void rejectsMissingTitle() throws Exception {
-		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
-						.content("{\"title\":\" \",\"homeCountry\":\"US\"}"))
-				.andExpect(status().isBadRequest());
-	}
-
-	@Test
-	void listsCountriesAndClassifierLists() throws Exception {
-		mvc.perform(get("/api/countries"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$.length()").value(greaterThan(180)))
-				.andExpect(jsonPath("$[*].name").value(hasItem("France")));
-		mvc.perform(get("/api/classifier/lists"))
-				.andExpect(status().isOk())
-				.andExpect(jsonPath("$[*].id").value(hasItem("other_country")));
+	void adminToolsDoNotExistInThePublicApp() throws Exception {
+		mvc.perform(get("/admin/api/stories")).andExpect(status().isNotFound());
+		mvc.perform(post("/admin/api/stories/1/hidden").contentType(APPLICATION_JSON).content("{\"hidden\":true}"))
+				.andExpect(status().isNotFound());
+		mvc.perform(post("/admin/api/hidden").contentType(APPLICATION_JSON)
+				.content("{\"layerId\":\"languages\",\"itemId\":\"*\"}")).andExpect(status().isNotFound());
+		mvc.perform(post("/admin/api/classify").contentType(APPLICATION_JSON)
+				.content("{\"title\":\"x\",\"homeCountry\":\"US\"}")).andExpect(status().isNotFound());
+		mvc.perform(get("/admin/index.html")).andExpect(status().isNotFound());
+		mvc.perform(get("/admin/classifier.html")).andExpect(status().isNotFound());
+		mvc.perform(get("/classifier.html")).andExpect(status().isNotFound());
 	}
 
 	// ---------------------------------------------------------------- layers

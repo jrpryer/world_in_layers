@@ -122,7 +122,7 @@ public class NewsImpactLayer implements DataLayer {
 					"label", n + " " + noun(measure, n) + " " + window.description())));
 		}
 		List<Row> top = counts.entrySet().stream().limit(8)
-				.map(e -> new Row(countryNames.getOrDefault(e.getKey(), e.getKey()), String.valueOf(e.getValue())))
+				.map(e -> new Row(countryNames.getOrDefault(e.getKey(), e.getKey()), String.valueOf(e.getValue()), null, e.getKey()))
 				.toList();
 		String title = Character.toUpperCase(noun(measure, 2).charAt(0)) + noun(measure, 2).substring(1) + " " + window.description();
 		Summary summary = top.isEmpty()

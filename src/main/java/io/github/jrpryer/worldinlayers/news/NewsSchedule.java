@@ -29,15 +29,17 @@ class NewsSchedule {
 	private final RssIngester rss;
 	private final GdeltIngester gdelt;
 	private final NewsIngestion ingestion;
+	private final NewsStatus status;
 	private final int backfillFiles;
 	private final Deque<String> gdeltQueue = new ArrayDeque<>();
 	private String newestGdeltFile;
 
-	NewsSchedule(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion,
+	NewsSchedule(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion, NewsStatus status,
 			@Value("${news.gdelt.backfill-hours:24}") int backfillHours) {
 		this.rss = rss;
 		this.gdelt = gdelt;
 		this.ingestion = ingestion;
+		this.status = status;
 		this.backfillFiles = Math.max(0, backfillHours * 4);
 	}
 
@@ -45,6 +47,7 @@ class NewsSchedule {
 	void collectRss() {
 		try {
 			NewsIngestion.Result result = ingestion.store(rss.fetchAll(Instant.now()));
+			status.rssCollected(Instant.now());
 			log.info("RSS: {} feeds, {} items, {} new stories", rss.feeds().size(), result.seen(), result.stored());
 		}
 		catch (RuntimeException e) {
@@ -74,6 +77,7 @@ class NewsSchedule {
 				NewsIngestion.Result result = ingestion.store(gdelt.fetchFile(stamp));
 				log.info("GDELT {}: {} articles, {} new stories ({} files queued)", stamp, result.seen(), result.stored(), gdeltQueue.size());
 			}
+			status.gdeltCollected(Instant.now());
 		}
 		catch (InterruptedException e) {
 			Thread.currentThread().interrupt();

@@ -98,11 +98,19 @@ export function createCountryPanel(root, { onClose }) {
       root.replaceChildren(head(info), el('p', 'country-note', 'Loading…'));
     },
 
-    show(info, detail, { atLabel }) {
+    show(info, detail, { atLabel, place = null }) {
       open();
       shownCode = info.code;
       root.style.opacity = '1';
       const parts = [head({ ...info, name: info.name || detail?.name })];
+
+      if (place) {
+        // what was clicked or searched for inside this country, e.g. "📍 Texas · state"
+        const where = el('p', 'country-place');
+        const name = el('strong', null, place.name);
+        where.append(document.createTextNode('📍 '), name, document.createTextNode(` · ${place.kind}`));
+        parts.push(where);
+      }
 
       if (atLabel) {
         parts.push(el('p', 'country-note',

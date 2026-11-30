@@ -123,6 +123,17 @@ public class EarthquakesLayer implements DataLayer {
 		return data;
 	}
 
+	/**
+	 * Forgets cached results that can still change (the present, this month, this year), so the next request
+	 * asks USGS again. Older months and years are kept: they don't change.
+	 */
+	public void clearRecent() {
+		Instant now = clock.instant();
+		YearMonth thisMonth = YearMonth.from(now.atZone(ZoneOffset.UTC));
+		cache.keySet().removeIf(key -> key.equals("present") || key.equals(thisMonth.toString())
+				|| key.equals(String.valueOf(thisMonth.getYear())));
+	}
+
 	Window window(LayerQuery query, Instant now) {
 		YearMonth thisMonth = YearMonth.from(now.atZone(ZoneOffset.UTC));
 		if (query.month() != null) {

@@ -14,6 +14,8 @@ import { createTimeline } from './timeline.js';
 import { createCountryPanel } from './country-panel.js';
 import { readState, writeState } from './state.js';
 import { api } from './api.js';
+import { createSearch } from './search.js';
+import { createGlobe } from './globe.js';
 
 const $ = (id) => document.getElementById(id);
 const narrow = () => window.matchMedia('(max-width: 760px)').matches;
@@ -38,11 +40,19 @@ const view = new ol.View({
   constrainOnlyCenter: true,
 });
 const controlDefaults = (ol.control.defaults && ol.control.defaults.defaults) || ol.control.defaults;
+const interactionDefaults = (ol.interaction.defaults && ol.interaction.defaults.defaults) || ol.interaction.defaults;
 const map = new ol.Map({
   target: 'map',
   layers: basemap.layers,
   view,
-  controls: controlDefaults({ attribution: false, rotate: false }),
+  // zoom buttons are our own (#zoom-in / #zoom-out), so they also work on the 3D globe
+  controls: controlDefaults({ attribution: false, rotate: false, zoom: false }),
+  // The map element has a tabindex (so keyboard users can reach it), and OpenLayers then only zooms with
+  // the wheel while the map has keyboard focus: clicking a layer toggle silently disabled wheel zoom.
+  // A wheel event only reaches the map when the pointer is over it, so zoom whenever that happens.
+  interactions: interactionDefaults({ mouseWheelZoom: false, onFocusOnly: false }).extend([
+    new ol.interaction.MouseWheelZoom({ condition: () => true, duration: 200 }),
+  ]),
 });
 ctx.map = map;
 ctx.basemap = basemap;
@@ -131,6 +141,7 @@ async function refreshLayer(id) {
     entry.renderer.setStale(false);
     panel.setLegend(id, legendElement(d, data, ctx));
     panel.setSummary(id, data.summary);
+    globe.render();
     const n = data.features.length;
     panel.setStatus(id, {
       text: d.kind === 'REGION_SHADING' ? `${n} countries and territories with data` : `${n.toLocaleString()} shown`,
@@ -187,9 +198,17 @@ function setBase(id, on) {
   else {
     state.base.delete(id);
   }
+  applyBase();
+  writeState(state);
+}
+
+function applyBase() {
   basemap.setBordersVisible(state.base.has('borders'));
   basemap.setGraticuleVisible(state.base.has('grid'));
-  writeState(state);
+  basemap.setSubdivisionsVisible(state.base.has('subdivisions')).catch((err) => {
+    console.warn('Subdivisions failed to load', err);
+  });
+  globe.render();
 }
 
 function afterChange() {
@@ -197,6 +216,7 @@ function afterChange() {
   updateAttribution();
   writeState(state);
   refreshCountry();
+  globe.render();
 }
 
 function updateAttribution() {
@@ -240,16 +260,41 @@ function updateTimelineAvailability() {
 
 const countryPanel = createCountryPanel($('country-panel'), { onClose: clearCountry });
 let countryController = null;
+/** The state, region, city or feature the visitor picked inside the selected country, if any. */
+let currentPlace = null;
+/** The search pin, if any: { lonLat, label }. Drawn by the 2D map and the globe. */
+let currentPin = null;
 
-function selectCountry(code, { fit = true } = {}) {
+function setPin(lonLat, label) {
+  currentPin = lonLat ? { lonLat, label } : null;
+  basemap.setPin(lonLat, label);
+  globe.render();
+}
+
+/**
+ * @param place optional { name, kind, parent } shown at the top of the country panel, e.g. a state that
+ *              was clicked or a city that was searched for
+ */
+function selectCountry(code, { fit = true, place = null } = {}) {
   if (!basemap.feature(code)) {
     return false;
   }
   state.country = code;
+  currentPlace = place;
+  if (!place) {
+    basemap.setSelectedPlaces([]);
+    setPin(null);
+  }
   basemap.setSelected(code);
   if (fit) {
-    basemap.fitCountry(view, code, countryPadding());
+    if (is3d()) {
+      globe.flyToCountry(code);
+    }
+    else {
+      basemap.fitCountry(view, code, countryPadding());
+    }
   }
+  globe.render();
   refreshCountry();
   writeState(state);
   return true;
@@ -257,10 +302,63 @@ function selectCountry(code, { fit = true } = {}) {
 
 function clearCountry() {
   state.country = null;
+  currentPlace = null;
   basemap.setSelected(null);
+  basemap.setSelectedPlaces([]);
+  setPin(null);
   countryController?.abort();
   countryPanel.close();
   writeState(state);
+}
+
+/** "Texas · state", "Highland · unitary district in Scotland", "Paris · capital city" */
+function describeSubdivision(f) {
+  const where = [f.get('unit'), f.get('region')].filter(Boolean)[0];
+  return { name: f.get('name'), kind: f.get('type').toLowerCase() + (where ? ` in ${where}` : ''), parent: f.get('country') };
+}
+
+/** Picked in the search box: zoom there, outline or pin it, and open its country's panel. */
+async function goToPlace(place) {
+  hidePopup();
+  if (place.kind === 'country' && place.code && basemap.feature(place.code)) {
+    selectCountry(place.code);
+    return;
+  }
+  const country = basemap.countryForIso(place.iso);
+  const isSubdivision = place.rank === 1 || place.rank === 2;
+  if (isSubdivision) {
+    try {
+      await basemap.loadSubdivisions();
+    }
+    catch {
+      // still zoom there, just without the outline
+    }
+    const outlines = place.code?.startsWith('group:')
+      ? basemap.subdivisionGroup(place.code.slice('group:'.length))
+      : [basemap.subdivision(place.code)].filter(Boolean);
+    setPin(null);
+    basemap.setSelectedPlaces(outlines);
+  }
+  else {
+    basemap.setSelectedPlaces([]);
+    setPin([place.lon, place.lat], place.name);
+  }
+  const context = { name: place.name, kind: place.kind, parent: place.parent };
+  if (country) {
+    selectCountry(country.get('code'), { fit: false, place: context });
+  }
+  else {
+    state.country = null;
+    currentPlace = null;
+    basemap.setSelected(null);
+    countryPanel.close();
+  }
+  if (is3d()) {
+    globe.flyToBox(place.bbox, [place.lon, place.lat]);
+  }
+  else {
+    basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isSubdivision ? 6 : 5.5);
+  }
 }
 
 async function refreshCountry() {
@@ -275,7 +373,7 @@ async function refreshCountry() {
   const atLabel = state.at ? timeline.labelFor(state.at) : null;
   countryController?.abort();
   if (!info.iso) {
-    countryPanel.show(info, null, { atLabel });
+    countryPanel.show(info, null, { atLabel, place: currentPlace });
     return;
   }
   countryPanel.showLoading(info);
@@ -290,7 +388,7 @@ async function refreshCountry() {
     }
     const detail = await api.country(info.iso, state.at, options, controller.signal);
     if (!controller.signal.aborted) {
-      countryPanel.show(info, detail, { atLabel });
+      countryPanel.show(info, detail, { atLabel, place: currentPlace });
     }
   }
   catch (err) {
@@ -323,9 +421,12 @@ function line(tag, text) {
 }
 
 function showTooltip(event, nodes) {
+  placeTooltip(event.originalEvent.clientX, event.originalEvent.clientY, nodes);
+}
+
+function placeTooltip(clientX, clientY, nodes) {
   tooltip.replaceChildren(...nodes);
   tooltip.hidden = false;
-  const { clientX, clientY } = event.originalEvent;
   const box = tooltip.getBoundingClientRect();
   const x = Math.min(clientX + 14, window.innerWidth - box.width - 8);
   const y = clientY + 16 + box.height > window.innerHeight ? clientY - box.height - 12 : clientY + 16;
@@ -367,6 +468,18 @@ map.on('pointermove', (event) => {
     }
     return;
   }
+  if (hit.type === 'subdivision') {
+    // e.g. "Highland" / "Unitary district · Scotland · United Kingdom"
+    const f = hit.feature;
+    basemap.setHoveredSubdivision(f);
+    const where = [f.get('type'), f.get('unit') || f.get('region'), f.get('country')].filter(Boolean).join(' · ');
+    const shading = shadingEntry();
+    const props = shading ? basemap.shadingFor(f.get('iso')) : null;
+    showTooltip(event, shading
+      ? [line('strong', props ? props.label : 'No data'), line('span', `${f.get('name')} · ${where}`)]
+      : [line('strong', f.get('name')), line('span', where)]);
+    return;
+  }
   basemap.setHovered(null);
   const f = hit.feature;
   const nodes = [line('strong', f.get('label') || String(f.get('value')))];
@@ -378,19 +491,20 @@ map.on('pointermove', (event) => {
 
 map.getViewport().addEventListener('mouseleave', hideTooltip);
 
-function showPopup(feature, coordinate, layer) {
-  const d = active.get(layer.get('layerId'))?.descriptor;
-  const children = [line('strong', feature.get('label') || String(feature.get('value')))];
-  if (feature.get('time')) {
-    children.push(line('p', new Date(feature.get('time')).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })));
+/** The details card for a marker, shape or line. {@code get} reads one property (2D and 3D store them differently). */
+function popupNodes(get, layerId) {
+  const d = active.get(layerId)?.descriptor;
+  const children = [line('strong', get('label') || String(get('value')))];
+  if (get('time')) {
+    children.push(line('p', new Date(get('time')).toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' })));
   }
-  if (typeof feature.get('depthKm') === 'number') {
-    children.push(line('p', `Depth: ${Math.round(feature.get('depthKm'))} km`));
+  if (typeof get('depthKm') === 'number') {
+    children.push(line('p', `Depth: ${Math.round(get('depthKm'))} km`));
   }
-  if (feature.get('url')) {
+  if (get('url')) {
     const p = document.createElement('p');
     const a = line('a', `Details from ${d ? d.attribution : 'the source'} ↗`);
-    a.href = feature.get('url');
+    a.href = get('url');
     a.target = '_blank';
     a.rel = 'noopener noreferrer';
     p.append(a);
@@ -402,14 +516,28 @@ function showPopup(feature, coordinate, layer) {
   close.setAttribute('aria-label', 'Close');
   close.addEventListener('click', hidePopup);
   children.push(close);
-  popupElement.replaceChildren(...children);
+  return children;
+}
+
+function showPopup(feature, coordinate, layer) {
+  popupElement.replaceChildren(...popupNodes((k) => feature.get(k), layer.get('layerId')));
   popupElement.hidden = false;
   popup.setPosition(coordinate);
+}
+
+/** The same card on the globe, placed at a screen position. */
+function showPopupAt(properties, layerId, clientX, clientY) {
+  const card = $('popup-3d');
+  card.replaceChildren(...popupNodes((k) => properties[k], layerId));
+  card.style.left = `${clientX}px`;
+  card.style.top = `${clientY}px`;
+  card.hidden = false;
 }
 
 function hidePopup() {
   popupElement.hidden = true;
   popup.setPosition(undefined);
+  $('popup-3d').hidden = true;
 }
 
 map.on('singleclick', (event) => {
@@ -424,6 +552,15 @@ map.on('singleclick', (event) => {
   if (hit?.type === 'country') {
     selectCountry(hit.feature.get('code'));
   }
+  else if (hit?.type === 'subdivision') {
+    // a state/province: open its country, outline the state, and name it in the panel
+    const country = basemap.countryForIso(hit.feature.get('iso'));
+    if (country) {
+      selectCountry(country.get('code'), { fit: false, place: describeSubdivision(hit.feature) });
+      setPin(null);
+      basemap.setSelectedPlaces([hit.feature]);
+    }
+  }
   else {
     clearCountry();
   }
@@ -437,44 +574,145 @@ document.addEventListener('keydown', (event) => {
 });
 
 map.on('moveend', () => {
+  if (is3d()) {
+    return; // the hidden flat map can still settle in 3D; the globe owns the view there
+  }
   state.view = { zoom: view.getZoom(), center: view.getCenter() };
   writeState(state);
 });
 
-// ------------------------------------------------------------------ search
+// ------------------------------------------------------------------ update button
 
-function populateSearch() {
-  const list = $('country-names');
-  list.replaceChildren(...basemap.countries().map((c) => new Option(c.name)));
+const updateButton = $('update-button');
+const updateStatus = $('update-status');
+let nextUpdateAt = null;
+let collectedAt = null;
+
+function minutesFrom(iso, now = Date.now()) {
+  return Math.round((new Date(iso).getTime() - now) / 60000);
 }
 
-$('country-search').addEventListener('change', (event) => {
-  const query = event.target.value.trim().toLowerCase();
-  if (!query) {
-    return;
+/** "News collected 4 min ago · next update in 11 min" */
+function renderUpdateStatus(message = null, error = false) {
+  const now = Date.now();
+  if (nextUpdateAt && new Date(nextUpdateAt).getTime() <= now) {
+    nextUpdateAt = null;
   }
-  const countries = basemap.countries();
-  const match = countries.find((c) => c.name.toLowerCase() === query)
-    || countries.find((c) => c.name.toLowerCase().startsWith(query))
-    || countries.find((c) => c.iso && c.iso.toLowerCase() === query);
-  if (match && selectCountry(match.code)) {
-    event.target.value = '';
-    event.target.blur();
+  updateButton.disabled = Boolean(nextUpdateAt) || updateButton.dataset.busy === 'true';
+  if (message) {
+    updateStatus.textContent = message;
+  }
+  else {
+    const parts = [];
+    if (collectedAt) {
+      const ago = -minutesFrom(collectedAt, now);
+      parts.push(ago < 1 ? 'Data collected just now' : `Data collected ${ago} min ago`);
+    }
+    if (nextUpdateAt) {
+      parts.push(`next update in ${Math.max(1, minutesFrom(nextUpdateAt, now))} min`);
+    }
+    updateStatus.textContent = parts.join(' · ');
+  }
+  updateStatus.classList.toggle('error', error);
+  updateButton.title = nextUpdateAt
+    ? 'The data was updated recently; the button unlocks when the 15-minute wait is over'
+    : 'Collect the latest news, earthquakes and exchange rates now (at most once every 15 minutes for the whole site)';
+}
+
+async function loadUpdateStatus() {
+  try {
+    const status = await api.status();
+    collectedAt = status.dataCollectedAt;
+    nextUpdateAt = status.nextUpdateAt;
+
+    renderUpdateStatus();
+  }
+  catch {
+    // the button still works without the status line
+  }
+}
+
+function reloadEverything() {
+  for (const id of active.keys()) {
+    refreshLayer(id);
+  }
+  refreshCountry();
+}
+
+updateButton.addEventListener('click', async () => {
+  updateButton.dataset.busy = 'true';
+  updateButton.disabled = true;
+  renderUpdateStatus('Collecting the latest news, earthquakes and rates…');
+  const { status, body } = await api.update().catch(() => ({ status: 0, body: null }));
+  updateButton.dataset.busy = 'false';
+  if (status === 200) {
+    collectedAt = body.updatedAt;
+    nextUpdateAt = body.nextUpdateAt;
+    reloadEverything();
+    renderUpdateStatus(`Updated: ${body.newStories} new ${body.newStories === 1 ? 'story' : 'stories'}`
+      + (body.problems.length ? ` (couldn't reach: ${body.problems.map((p) => p.split(':')[0]).join(', ')})` : ''));
+    setTimeout(() => renderUpdateStatus(), 8000);
+  }
+  else if (status === 429) {
+    nextUpdateAt = body?.nextUpdateAt ?? null;
+    reloadEverything(); // still show whatever is newest
+    renderUpdateStatus(body?.detail ?? 'The data was updated recently.');
+    setTimeout(() => renderUpdateStatus(), 8000);
+  }
+  else {
+    renderUpdateStatus(body?.detail ?? "Couldn't update right now. Try again later.", true);
   }
 });
 
+setInterval(() => {
+  if (updateButton.dataset.busy !== 'true') {
+    renderUpdateStatus();
+  }
+}, 30000);
+setInterval(loadUpdateStatus, 5 * 60000); // pick up scheduled collections and other visitors' updates
+
+// ------------------------------------------------------------------ search
+
+createSearch({ input: $('country-search'), list: $('search-results'), onPick: goToPlace });
+
 // ------------------------------------------------------------------ theme & layout
 
-onThemeChange(() => {
+/** Re-reads the colour tokens and repaints the map, its layers and legends. */
+function refreshTheme() {
   theme = readTheme();
   basemap.applyTheme();
   for (const e of active.values()) {
     e.renderer.restyle();
-    if (e.data) {
+    if (e.data && panel) {
       panel.setLegend(e.descriptor.id, legendElement(e.descriptor, e.data, ctx));
     }
   }
-});
+  globe.render();
+}
+
+// In Auto, the map follows the operating system when it switches between light and dark.
+onThemeChange(refreshTheme);
+
+/** Auto / Light / Dark. The choice lives in the URL (?theme=...), like every other view setting. */
+function setTheme(choice) {
+  state.theme = choice === 'light' || choice === 'dark' ? choice : null;
+  if (state.theme) {
+    document.documentElement.dataset.theme = state.theme;
+  }
+  else {
+    delete document.documentElement.dataset.theme;
+  }
+  for (const b of document.querySelectorAll('[data-theme-choice]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.themeChoice === (state.theme || 'auto')));
+  }
+  refreshTheme();
+  writeState(state);
+}
+
+for (const b of document.querySelectorAll('[data-theme-choice]')) {
+  b.addEventListener('click', () => setTheme(b.dataset.themeChoice));
+  b.setAttribute('aria-pressed', String(b.dataset.themeChoice === (state.theme || 'auto')));
+}
 
 $('layer-panel-toggle').addEventListener('click', (event) => {
   const button = event.currentTarget;
@@ -483,6 +721,144 @@ $('layer-panel-toggle').addEventListener('click', (event) => {
   button.title = collapsed ? 'Expand' : 'Collapse';
   button.firstElementChild.textContent = collapsed ? '+' : '–';
 });
+
+// ------------------------------------------------------------------ 2D / 3D
+
+const shadingValues = new WeakMap(); // layer response -> Map(iso -> properties), built once per response
+
+const globe = createGlobe({
+  canvas: $('globe'),
+  getTheme: ctx.theme,
+  getLayers: () => [...active.values()]
+    .filter((e) => e.data && e.descriptor.kind !== 'REGION_SHADING' && servesAt(e.descriptor, state.at))
+    .map((e) => ({ descriptor: e.descriptor, data: e.data })),
+  getShading: () => {
+    const e = shadingEntry();
+    if (!e) {
+      return null;
+    }
+    if (!shadingValues.has(e.data)) {
+      shadingValues.set(e.data, new Map(e.data.features.map((f) => [f.properties.region, f.properties])));
+    }
+    return { values: shadingValues.get(e.data), legend: e.data.legend || { min: 0, max: 1 } };
+  },
+  getSelected: () => state.country,
+  getPin: () => currentPin,
+  getBase: () => ({ borders: state.base.has('borders'), grid: state.base.has('grid') }),
+  // on phones the country sheet covers the lower half, so centre the globe in the strip above it
+  getFocus: () => {
+    const sheet = $('country-panel');
+    if (!narrow() || sheet.hidden) {
+      return null;
+    }
+    const top = $('layer-panel').getBoundingClientRect().bottom;
+    return [window.innerWidth / 2, (top + sheet.getBoundingClientRect().top) / 2];
+  },
+  markerScale: () => Math.min(1, Math.max(0.5, window.innerWidth / 1100)),
+  onHover: globeHover,
+  onLeave: () => { tooltip.hidden = true; },
+  onClick: globeClick,
+  // keep the link's view= in step with the globe, written in flat-map terms so it works in both modes
+  onViewChange: (globeView) => {
+    if (is3d()) {
+      const { center, resolution } = flatViewFor(globeView);
+      state.view = { center, zoom: Math.max(view.getMinZoom(), view.getZoomForResolution(resolution)) };
+      writeState(state);
+    }
+  },
+});
+// the country sheet opening, filling in or closing moves the globe's focus on phones
+new ResizeObserver(() => globe.render()).observe($('country-panel'));
+
+/**
+ * The middle of the part of the flat map not covered by the side panels, in pixels. The globe is matched to
+ * this point rather than the window's centre, which (with the layer panel on the left) sits well to the west.
+ */
+function visibleCenterPixel() {
+  const [w, h] = map.getSize() ?? [window.innerWidth, window.innerHeight];
+  const [top, right, bottom, left] = worldPadding();
+  return { dx: (left + w - right) / 2 - w / 2, dy: (top + h - bottom) / 2 - h / 2 };
+}
+
+/** The flat-map view (projected centre and resolution) that shows what the globe shows. */
+function flatViewFor({ center, metresPerPixel }) {
+  const [x, y] = ol.proj.fromLonLat(center, projection);
+  const { dx, dy } = visibleCenterPixel();
+  return { center: [x - dx * metresPerPixel, y + dy * metresPerPixel], resolution: metresPerPixel };
+}
+
+/** Where the globe should look to show what the flat map shows: the place in the middle of the visible map. */
+function globeViewForFlat() {
+  const [x, y] = view.getCenter();
+  const resolution = view.getResolution();
+  const { dx, dy } = visibleCenterPixel();
+  return { lonLat: ol.proj.toLonLat([x + dx * resolution, y - dy * resolution], projection), metresPerPixel: resolution };
+}
+
+/** The same tooltips as the flat map: values lead, names follow. */
+function globeHover(hit, clientX, clientY) {
+  const p = hit.properties;
+  if (hit.type === 'country') {
+    const shading = shadingEntry();
+    const value = shading ? basemap.shadingFor(p.iso) : null;
+    placeTooltip(clientX, clientY, shading
+      ? [line('strong', value ? value.label : 'No data'), line('span', p.name)]
+      : [line('strong', p.name)]);
+    return;
+  }
+  const nodes = [line('strong', p.label || String(p.value))];
+  if (p.time) {
+    nodes.push(line('span', new Date(p.time).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })));
+  }
+  placeTooltip(clientX, clientY, nodes);
+}
+
+function globeClick(hit, clientX, clientY) {
+  hidePopup();
+  tooltip.hidden = true;
+  if (hit?.type === 'feature') {
+    showPopupAt(hit.properties, hit.layerId, clientX, clientY);
+  }
+  else if (hit?.type === 'country') {
+    selectCountry(hit.properties.code);
+  }
+  else {
+    clearCountry();
+  }
+}
+
+function is3d() {
+  return state.mode === '3d';
+}
+
+/** Switches between the flat map and the globe, keeping the same place in view at the same ground scale. */
+function setMode(mode) {
+  const to3d = mode === '3d';
+  if (!to3d && is3d()) {
+    const { center, resolution } = flatViewFor(globe.view());
+    view.setResolution(resolution);
+    view.setCenter(center);
+  }
+  state.mode = to3d ? '3d' : null;
+  $('map').style.visibility = to3d ? 'hidden' : '';
+  globe.setVisible(to3d); // sizes the globe first, so lookAt can match the flat map's scale
+  if (to3d) {
+    const { lonLat, metresPerPixel } = globeViewForFlat();
+    globe.lookAt(lonLat, metresPerPixel);
+  }
+  for (const b of document.querySelectorAll('[data-view]')) {
+    b.setAttribute('aria-pressed', String(b.dataset.view === (to3d ? '3d' : '2d')));
+  }
+  tooltip.hidden = true;
+  hidePopup();
+  writeState(state);
+}
+
+for (const b of document.querySelectorAll('[data-view]')) {
+  b.addEventListener('click', () => setMode(b.dataset.view));
+}
+$('zoom-in').addEventListener('click', () => (is3d() ? globe.zoomBy(1.6) : view.animate({ zoom: view.getZoom() + 1, duration: 250 })));
+$('zoom-out').addEventListener('click', () => (is3d() ? globe.zoomBy(1 / 1.6) : view.animate({ zoom: view.getZoom() - 1, duration: 250 })));
 
 // ------------------------------------------------------------------ start
 
@@ -494,8 +870,8 @@ async function start() {
   }
   timeline.setAt(state.at);
   state.at = timeline.current();
-  basemap.setBordersVisible(state.base.has('borders'));
-  basemap.setGraticuleVisible(state.base.has('grid'));
+  applyBase();
+  const linkHasView = state.view !== null; // decided now: the map and globe fill state.view in as they settle
   if (state.view) {
     view.setCenter(state.view.center);
     view.setZoom(state.view.zoom);
@@ -511,6 +887,10 @@ async function start() {
   if (shapes.status === 'rejected') {
     $('loading').hidden = false;
     $('loading').textContent = `The map couldn't load country shapes: ${shapes.reason.message}`;
+  }
+  globe.setCountries(basemap.worldGeoJson()?.features ?? []);
+  if (state.mode === '3d') {
+    setMode('3d');
   }
 
   descriptors = layers.status === 'fulfilled' ? layers.value : [];
@@ -534,15 +914,14 @@ async function start() {
   }
   updateTimelineAvailability();
   updateAttribution();
-  populateSearch();
+  loadUpdateStatus();
 
-  if (state.country && !selectCountry(state.country, { fit: !state.view })) {
+  if (state.country && !selectCountry(state.country, { fit: !linkHasView })) {
     // small countries exist only in the detailed shapes, which arrive a moment later
     const code = state.country;
     state.country = null;
-    basemap.detailReady.then(() => selectCountry(code, { fit: !state.view }));
+    basemap.detailReady.then(() => selectCountry(code, { fit: !linkHasView }));
   }
-  basemap.detailReady.then(populateSearch);
   writeState(state);
 }
 

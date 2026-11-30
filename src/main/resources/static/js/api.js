@@ -16,7 +16,26 @@ export async function getJson(url, { signal } = {}) {
   return response.json();
 }
 
+/** POST without a body; returns the parsed answer and the HTTP status (errors don't throw). */
+async function postJson(url) {
+  const response = await fetch(url, { method: 'POST', headers: { Accept: 'application/json' } });
+  let body = null;
+  try {
+    body = await response.json();
+  }
+  catch {
+    // empty
+  }
+  return { status: response.status, body };
+}
+
 export const api = {
+  /** When data was last collected, and when the next manual update is allowed. */
+  status: () => getJson('/api/status'),
+
+  /** Collect news, earthquakes and rates now (site-wide cooldown: 429 with nextUpdateAt when too soon). */
+  update: () => postJson('/api/refresh'),
+
   /** Every registered layer and how to draw it. */
   layers: () => getJson('/api/layers'),
 

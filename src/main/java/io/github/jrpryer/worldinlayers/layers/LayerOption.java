@@ -13,8 +13,15 @@ import java.util.List;
  */
 public record LayerOption(String key, String label, String defaultValue, List<Choice> choices) {
 
-	/** One allowed value and the text shown for it. */
-	public record Choice(String value, String label) {
+	/**
+	 * One allowed value and the text shown for it. Choices with a {@code group} are listed under that
+	 * heading in the drop-down, in the order given (e.g. "Over 100 million speakers", then "Other languages").
+	 */
+	public record Choice(String value, String label, String group) {
+
+		public Choice(String value, String label) {
+			this(value, label, null);
+		}
 	}
 
 	public LayerOption {

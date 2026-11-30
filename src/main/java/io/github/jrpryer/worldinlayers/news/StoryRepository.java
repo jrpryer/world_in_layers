@@ -81,7 +81,7 @@ public class StoryRepository {
 	/** Number of matching stories per home country, published in [from, to). */
 	public Map<String, Integer> countsByCountry(Instant from, Instant to, Measure measure) {
 		Map<String, Integer> counts = new LinkedHashMap<>();
-		jdbc.sql("SELECT home_country, count(*) AS n FROM story WHERE home_country IS NOT NULL"
+		jdbc.sql("SELECT home_country, count(*) AS n FROM story WHERE home_country IS NOT NULL AND NOT hidden"
 						+ " AND published_at >= :from AND published_at < :to AND " + measure.condition
 						+ " GROUP BY home_country ORDER BY n DESC")
 				.param("from", utc(from))
@@ -98,7 +98,7 @@ public class StoryRepository {
 	public List<StoryRow> recentForCountry(String iso, Instant from, Instant to, int limit) {
 		return jdbc.sql("""
 				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin FROM story
-				WHERE home_country = :iso AND published_at >= :from AND published_at < :to
+				WHERE home_country = :iso AND NOT hidden AND published_at >= :from AND published_at < :to
 				ORDER BY title_from_url, published_at DESC
 				LIMIT :limit
 				""")
@@ -119,6 +119,104 @@ public class StoryRepository {
 				.query((rs, i) -> totals.put(rs.getString("origin"), rs.getInt("n")))
 				.list();
 		return totals;
+	}
+
+	// ------------------------------------------------------------------ admin (QA) only
+
+	/** What the admin story list can filter on. Null fields mean "any". */
+	public record StoryFilter(String text, String country, String tier, String status, String origin, Long beforeId, int limit) {
+
+		/** status: "visible", "hidden", "overridden" or null for all. */
+		public StoryFilter {
+			limit = Math.max(1, Math.min(limit, 200));
+		}
+	}
+
+	/** A story with everything the QA screen shows. {@code hits} is the classifier's reasoning. */
+	public record AdminStory(long id, String title, String url, String summary, String sourceName, String origin,
+			String homeCountry, Instant publishedAt, String tierAuto, String tierOverride, String tier, boolean crisis,
+			boolean titleFromUrl, boolean hidden, String hiddenNote, String overrideBy, Object hits) {
+	}
+
+	public List<AdminStory> search(StoryFilter f) {
+		StringBuilder where = new StringBuilder("WHERE true");
+		Map<String, Object> params = new LinkedHashMap<>();
+		if (f.text() != null && !f.text().isBlank()) {
+			where.append(" AND (title ILIKE :text OR url ILIKE :text OR source_name ILIKE :text)");
+			params.put("text", "%" + f.text().strip().replace("%", "\\%").replace("_", "\\_") + "%");
+		}
+		if (f.country() != null && !f.country().isBlank()) {
+			where.append(" AND home_country = :country");
+			params.put("country", f.country().strip().toUpperCase(java.util.Locale.ROOT));
+		}
+		if (f.tier() != null && !f.tier().isBlank()) {
+			where.append(" AND tier = :tier");
+			params.put("tier", f.tier().strip().toUpperCase(java.util.Locale.ROOT));
+		}
+		if (f.origin() != null && !f.origin().isBlank()) {
+			where.append(" AND origin = :origin");
+			params.put("origin", f.origin().strip().toLowerCase(java.util.Locale.ROOT));
+		}
+		if ("visible".equals(f.status())) {
+			where.append(" AND NOT hidden");
+		}
+		else if ("hidden".equals(f.status())) {
+			where.append(" AND hidden");
+		}
+		else if ("overridden".equals(f.status())) {
+			where.append(" AND tier_override IS NOT NULL");
+		}
+		if (f.beforeId() != null) {
+			where.append(" AND id < :before");
+			params.put("before", f.beforeId());
+		}
+		var statement = jdbc.sql("""
+				SELECT id, title, url, summary, source_name, origin, home_country, published_at, tier_auto, tier_override, tier,
+				       is_crisis, title_from_url, hidden, hidden_note, override_by, classifier_hits::text AS hits
+				FROM story
+				""" + where + " ORDER BY id DESC LIMIT :limit");
+		for (var p : params.entrySet()) {
+			statement = statement.param(p.getKey(), p.getValue());
+		}
+		return statement.param("limit", f.limit())
+				.query((rs, i) -> new AdminStory(rs.getLong("id"), rs.getString("title"), rs.getString("url"),
+						rs.getString("summary"), rs.getString("source_name"), rs.getString("origin"),
+						rs.getString("home_country") == null ? null : rs.getString("home_country").strip(),
+						rs.getObject("published_at", OffsetDateTime.class).toInstant(), rs.getString("tier_auto"),
+						rs.getString("tier_override"), rs.getString("tier"), rs.getBoolean("is_crisis"),
+						rs.getBoolean("title_from_url"), rs.getBoolean("hidden"), rs.getString("hidden_note"),
+						rs.getString("override_by"), JSON.readValue(rs.getString("hits"), List.class)))
+				.list();
+	}
+
+	/**
+	 * Promote (GLOBAL) or demote (REGIONAL) a story; {@code tier == null} clears the override so the
+	 * classifier's answer applies again.
+	 *
+	 * @return false if there is no such story
+	 */
+	public boolean setOverride(long id, String tier, String by, String note) {
+		return jdbc.sql("""
+				UPDATE story SET tier_override = :tier,
+				                 override_by   = CASE WHEN CAST(:tier AS text) IS NULL THEN NULL ELSE :by END,
+				                 override_at   = CASE WHEN CAST(:tier AS text) IS NULL THEN NULL ELSE now() END,
+				                 override_note = CASE WHEN CAST(:tier AS text) IS NULL THEN NULL ELSE :note END
+				WHERE id = :id
+				""")
+				.param("tier", tier).param("by", by).param("note", note).param("id", id)
+				.update() == 1;
+	}
+
+	/** Hide a story from everything (it stays stored, so it is never collected again), or show it again. */
+	public boolean setHidden(long id, boolean hidden, String note) {
+		return jdbc.sql("""
+				UPDATE story SET hidden = :hidden,
+				                 hidden_at   = CASE WHEN :hidden THEN now() ELSE NULL END,
+				                 hidden_note = CASE WHEN :hidden THEN :note ELSE NULL END
+				WHERE id = :id
+				""")
+				.param("hidden", hidden).param("note", note).param("id", id)
+				.update() == 1;
 	}
 
 	private static OffsetDateTime utc(Instant instant) {

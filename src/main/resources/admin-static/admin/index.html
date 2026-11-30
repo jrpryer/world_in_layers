@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Admin · World in Layers</title>
+<link rel="stylesheet" href="/admin/admin.css">
+<script type="module" src="/admin/admin.js"></script>
+</head>
+<body>
+<header class="bar">
+  <div class="brand">
+    <h1>World in Layers <span>admin</span></h1>
+    <span class="badge warn" title="Admin mode has no login. It only listens on this computer (127.0.0.1).">Local only · no login</span>
+  </div>
+  <nav class="links">
+    <a href="/" target="_blank" rel="noopener">Public map ↗</a>
+    <a href="/admin/classifier.html">Classifier try-out</a>
+  </nav>
+</header>
+
+<main>
+  <p class="hint">Changes are saved to the database straight away; the public map reflects them within 30 seconds.
+    Hidden things are only hidden, never deleted: unhide them any time.</p>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="stories">Stories</button>
+    <button role="tab" aria-selected="false" data-tab="layers">Layers</button>
+    <button role="tab" aria-selected="false" data-tab="leaders">Leaders</button>
+    <button role="tab" aria-selected="false" data-tab="hidden">Hidden</button>
+  </div>
+
+  <!-- ------------------------------------------------------------ stories -->
+  <section id="tab-stories" class="tab">
+    <form id="story-filters" class="filters">
+      <input name="text" type="search" placeholder="Search headline, URL or source">
+      <select name="country" aria-label="Country"><option value="">Any country</option></select>
+      <select name="tier" aria-label="Tier">
+        <option value="">Any tier</option><option value="GLOBAL">Global</option><option value="REGIONAL">Regional</option>
+      </select>
+      <select name="status" aria-label="Status">
+        <option value="visible">Shown</option><option value="hidden">Hidden</option>
+        <option value="overridden">Promoted / demoted</option><option value="">All</option>
+      </select>
+      <select name="origin" aria-label="Source type">
+        <option value="">RSS + GDELT</option><option value="rss">RSS only</option><option value="gdelt">GDELT only</option>
+      </select>
+      <button type="submit" class="primary">Search</button>
+    </form>
+    <table class="grid stories">
+      <thead><tr><th>Collected</th><th>Story</th><th>Country</th><th>Tier</th><th>Actions</th></tr></thead>
+      <tbody id="story-rows"></tbody>
+    </table>
+    <p class="center"><button id="story-more" type="button" hidden>Load more</button></p>
+    <p id="story-status" class="muted center"></p>
+  </section>
+
+  <!-- ------------------------------------------------------------ layers -->
+  <section id="tab-layers" class="tab" hidden>
+    <table class="grid">
+      <thead><tr><th>Layer</th><th>Kind · time</th><th>On the public map</th><th>Hidden items</th><th></th></tr></thead>
+      <tbody id="layer-rows"></tbody>
+    </table>
+    <div id="layer-items" class="panel" hidden>
+      <div class="panel-head">
+        <h2 id="layer-items-title"></h2>
+        <div id="layer-items-options" class="filters"></div>
+      </div>
+      <p class="muted">Everything the layer shows right now (present day, with the options above). Hiding by
+        country code removes that country from this layer; hiding a summary row (e.g. a currency) removes it
+        wherever it appears in this layer.</p>
+      <input id="layer-items-search" type="search" placeholder="Filter items">
+      <p id="layer-items-error" class="error" hidden></p>
+      <table class="grid compact">
+        <thead><tr><th>Item</th><th>Id</th><th>Type</th><th></th></tr></thead>
+        <tbody id="layer-item-rows"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- ------------------------------------------------------------ leaders -->
+  <section id="tab-leaders" class="tab" hidden>
+    <input id="leader-search" type="search" placeholder="Filter by name or country code">
+    <table class="grid compact">
+      <thead><tr><th>Leader</th><th>Countries</th><th>Role</th><th></th></tr></thead>
+      <tbody id="leader-rows"></tbody>
+    </table>
+  </section>
+
+  <!-- ------------------------------------------------------------ hidden -->
+  <section id="tab-hidden" class="tab" hidden>
+    <p class="muted">Hidden layers, items and leaders. Hidden stories are listed on the Stories tab (status “Hidden”).</p>
+    <table class="grid compact">
+      <thead><tr><th>Layer</th><th>Item</th><th>Note</th><th>Hidden</th><th></th></tr></thead>
+      <tbody id="hidden-rows"></tbody>
+    </table>
+  </section>
+</main>
+</body>
+</html>

@@ -16,6 +16,7 @@
  */
 import { EQUAL_EARTH, LON_LAT } from './projection.js';
 import { withAlpha } from './theme.js';
+import { LIVE } from './basemap.js';
 
 // Created on first use: Equal Earth must be registered (main.js) before a format can project into it.
 let format = null;
@@ -27,7 +28,7 @@ function geojson() {
 const MIN_RADIUS = 4;
 const MAX_RADIUS = 14;
 
-function scale(value, legend) {
+export function scale(value, legend) {
   const span = legend.max - legend.min || 1;
   return Math.min(1, Math.max(0, (value - legend.min) / span));
 }
@@ -78,7 +79,7 @@ export function rampColor(value, legend, ramp) {
 }
 
 /** Marker radius in pixels. `sizeFactor` shrinks markers on small maps (phones) so they don't bury the land. */
-function radiusFor(value, legend, sizeFactor = 1) {
+export function radiusFor(value, legend, sizeFactor = 1) {
   return (MIN_RADIUS + scale(value, legend) * (MAX_RADIUS - MIN_RADIUS)) * sizeFactor;
 }
 
@@ -127,9 +128,9 @@ function shadingRenderer(ctx) {
 const Z_INDEX = { AREAS: 12, LINES: 15, POINTS: 20 };
 
 /** Fill opacity for AREAS: five steps from faint to dense; shapes without a value use the middle step. */
-const AREA_ALPHAS = [0.14, 0.24, 0.34, 0.44, 0.54];
+export const AREA_ALPHAS = [0.14, 0.24, 0.34, 0.44, 0.54];
 
-function areaStep(value, legend) {
+export function areaStep(value, legend) {
   return typeof value === 'number' ? Math.min(AREA_ALPHAS.length - 1, Math.floor(scale(value, legend) * AREA_ALPHAS.length)) : 2;
 }
 
@@ -138,6 +139,7 @@ function vectorRenderer(descriptor, ctx, styleFor) {
   let legend = { min: 0, max: 1 };
   let cache = new Map();
   const layer = new ol.layer.Vector({
+    ...LIVE,
     source,
     zIndex: Z_INDEX[descriptor.kind],
     properties: { hit: 'feature', layerId: descriptor.id },

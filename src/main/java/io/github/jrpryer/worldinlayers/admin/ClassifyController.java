@@ -1,4 +1,4 @@
-package io.github.jrpryer.worldinlayers.api;
+package io.github.jrpryer.worldinlayers.admin;
 
 import java.util.Comparator;
 import java.util.List;
@@ -13,6 +13,7 @@ import io.github.jrpryer.worldinlayers.classify.Story;
 import io.github.jrpryer.worldinlayers.classify.StoryClassifier;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
+import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,11 +23,12 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Lets you try the impact classifier on any headline. Read-only: nothing is stored yet.
- * Stored stories and the Promote / Demote QA buttons arrive with the database.
+ * Lets you try the impact classifier on any headline (admin mode only). Read-only: nothing is stored.
+ * Stored stories are reviewed on the admin page (AdminController).
  */
 @RestController
-@RequestMapping("/api")
+@RequestMapping("/admin/api")
+@Profile("admin")
 class ClassifyController {
 
 	record ClassifyRequest(@NotBlank String title, String summary, @NotBlank String homeCountry) {

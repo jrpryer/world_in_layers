@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Classifier · World in Layers</title>
+<title>Classifier · World in Layers admin</title>
 <style>
   :root {
     --bg: #f7f7f5; --panel: #ffffff; --text: #1d1d1b; --muted: #6b6b66; --border: #dcdcd6;
@@ -44,7 +44,7 @@
 <body>
 <main>
   <h1>Impact classifier</h1>
-  <p class="sub"><a href="/">← Back to the map</a> · Test the Regional / Global impact classifier (docs/tooling-survey.md, decision D1).</p>
+  <p class="sub"><a href="/admin/">← Admin</a> · <a href="/">Map</a> · Test the Regional / Global impact classifier (docs/tooling-survey.md, decision D1).</p>
 
   <div class="grid">
     <div>
@@ -114,14 +114,14 @@
   }
 
   async function loadCountries() {
-    const countries = await getJson("/api/countries");
+    const countries = await getJson("/admin/api/countries");
     const select = $("home");
     for (const c of countries) select.add(new Option(c.name + " (" + c.iso + ")", c.iso));
     select.value = "US";
   }
 
   async function loadLists() {
-    const lists = await getJson("/api/classifier/lists");
+    const lists = await getJson("/admin/api/classifier/lists");
     const body = $("lists").tBodies[0];
     for (const l of lists) {
       listLabels[l.id] = l.label;
@@ -167,7 +167,7 @@
   }
 
   async function classify() {
-    const res = await fetch("/api/classify", {
+    const res = await fetch("/admin/api/classify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ title: $("title").value, summary: $("summary").value, homeCountry: $("home").value }),

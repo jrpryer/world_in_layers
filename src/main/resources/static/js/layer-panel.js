@@ -38,7 +38,7 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
 
   const base = el('section', 'layer-group');
   base.append(el('h3', null, 'Base map'));
-  for (const [id, label] of [['borders', 'Country borders'], ['grid', 'Latitude & longitude grid']]) {
+  for (const [id, label] of [['borders', 'Country borders'], ['subdivisions', 'States, provinces & regions'], ['grid', 'Latitude & longitude grid']]) {
     const wrap = el('div', 'layer');
     const row = el('label', 'layer-row');
     const input = checkbox(state.base.has(id));
@@ -79,8 +79,15 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
       const label = el('label', 'layer-option');
       label.append(document.createTextNode(option.label));
       const select = document.createElement('select');
+      let group = null;
       for (const choice of option.choices) {
-        select.add(new Option(choice.label, choice.value));
+        // choices may come in headed groups, e.g. "Over 100 million speakers" then "Other languages (A–Z)"
+        if (choice.group && choice.group !== group?.label) {
+          group = document.createElement('optgroup');
+          group.label = choice.group;
+          select.append(group);
+        }
+        (choice.group ? group : select).append(new Option(choice.label, choice.value));
       }
       select.value = state.options[d.id]?.[option.key] ?? option.defaultValue;
       if (!select.value) {

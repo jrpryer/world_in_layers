@@ -7,13 +7,34 @@
 <meta name="description" content="An interactive world map that displays data and news from around the world, layer by layer.">
 <link rel="stylesheet" href="/webjars/ol/ol.css">
 <link rel="stylesheet" href="/css/map.css">
+<script>
+  // Apply a chosen theme (?theme=light|dark in the URL) before anything is drawn, so the page never
+  // flashes the other theme. Without it, the page follows the operating system.
+  (function () {
+    var theme = new URLSearchParams(location.search).get('theme');
+    if (theme === 'light' || theme === 'dark') {
+      document.documentElement.dataset.theme = theme;
+    }
+  })();
+</script>
 <!-- Libraries are served from Maven WebJars (see pom.xml), so no CDN or Node build is involved. -->
 <script src="/webjars/proj4/dist/proj4.js"></script>
 <script src="/webjars/ol/dist/ol.js"></script>
+<script src="/webjars/d3/dist/d3.min.js"></script>
 <script type="module" src="/js/main.js"></script>
 </head>
 <body>
   <div id="map" class="map" tabindex="0" aria-label="World map in the Equal Earth projection. Use the search box to choose a country."></div>
+  <canvas id="globe" class="globe" aria-label="3D globe. Drag to turn it, scroll to zoom, or use the search box to choose a place." hidden></canvas>
+
+  <div class="view-controls card" role="group" aria-label="Map view">
+    <div class="view-switch" role="group" aria-label="Map type">
+      <button type="button" data-view="2d" aria-pressed="true" title="Flat map (Equal Earth)">2D</button>
+      <button type="button" data-view="3d" aria-pressed="false" title="Globe">3D</button>
+    </div>
+    <button type="button" id="zoom-in" class="icon-button" aria-label="Zoom in" title="Zoom in">+</button>
+    <button type="button" id="zoom-out" class="icon-button" aria-label="Zoom out" title="Zoom out">−</button>
+  </div>
 
   <div id="loading" class="loading" role="status">Loading map…</div>
 
@@ -21,29 +42,39 @@
     <div class="brand">
       <h1>World in Layers</h1>
       <span class="projection-tag" title="An equal-area projection: every country is shown at its true relative size. Endorsed by the UN General Assembly in 2026.">Equal Earth</span>
+      <div class="theme-switch" role="group" aria-label="Colour theme">
+        <button type="button" data-theme-choice="auto" title="Theme: follow my system" aria-label="Theme: follow my system">◐</button>
+        <button type="button" data-theme-choice="light" title="Theme: light" aria-label="Theme: light">☀</button>
+        <button type="button" data-theme-choice="dark" title="Theme: dark" aria-label="Theme: dark">☾</button>
+      </div>
     </div>
-    <label class="search">
-      <span class="visually-hidden">Find a country</span>
-      <input id="country-search" type="search" list="country-names" placeholder="Find a country…" autocomplete="off">
-      <datalist id="country-names"></datalist>
-    </label>
+    <div class="search">
+      <label class="visually-hidden" for="country-search">Find a country, state, city, or geographic feature</label>
+      <input id="country-search" type="search" placeholder="Find a country, state, city, or geographic feature" autocomplete="off"
+        role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
+      <ul id="search-results" class="search-results card" role="listbox" hidden></ul>
+    </div>
   </header>
 
   <aside id="layer-panel" class="card layer-panel" aria-label="Map layers">
     <div class="panel-head">
       <h2>Layers</h2>
+      <button id="update-button" class="text-button update-button" type="button"
+        title="Collect the latest news, earthquakes and exchange rates now (at most once every 15 minutes for the whole site)">↻ Update</button>
       <button id="layer-panel-toggle" class="icon-button" type="button" aria-expanded="true" aria-controls="layer-list" title="Collapse">
         <span aria-hidden="true">–</span>
       </button>
     </div>
+    <p id="update-status" class="update-status" aria-live="polite"></p>
     <div id="layer-list" class="layer-list"></div>
-    <p class="panel-foot"><a href="/classifier.html">Impact classifier</a> · <a href="https://github.com/jrpryer/world_in_layers" target="_blank" rel="noopener noreferrer">Source</a></p>
+    <p class="panel-foot"><a href="https://github.com/jrpryer/world_in_layers" target="_blank" rel="noopener noreferrer">Source</a></p>
   </aside>
 
   <aside id="country-panel" class="card country-panel" aria-label="Country details" aria-live="polite" hidden></aside>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
   <div id="popup" class="popup card" hidden></div>
+  <div id="popup-3d" class="popup popup-3d card" hidden></div>
 
   <footer id="timeline" class="card timeline" aria-label="Timeline">
     <div class="timeline-row">

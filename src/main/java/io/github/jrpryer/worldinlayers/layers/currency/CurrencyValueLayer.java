@@ -71,8 +71,8 @@ public class CurrencyValueLayer implements DataLayer {
 		for (Map.Entry<String, Currency> e : main.entrySet()) {
 			Currency c = e.getValue();
 			Double value = today.value(c.code(), base);
-			if (value == null) {
-				continue;
+			if (value == null || query.isHidden(c.code())) {
+				continue; // no rate, or the admin hid this currency (e.g. a bad rate): leave its countries unshaded
 			}
 			valueByCurrency.put(c.code(), value);
 			min = Math.min(min, value);
@@ -85,7 +85,7 @@ public class CurrencyValueLayer implements DataLayer {
 		List<Row> top = valueByCurrency.entrySet().stream()
 				.sorted(Map.Entry.<String, Double>comparingByValue(Comparator.reverseOrder()))
 				.limit(TOP)
-				.map(e -> new Row(currencies.currency(e.getKey()).label(), format(e.getValue()) + " " + base))
+				.map(e -> new Row(currencies.currency(e.getKey()).label(), format(e.getValue()) + " " + base, null, e.getKey()))
 				.toList();
 		String date = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.ENGLISH).format(today.date());
 		Summary summary = new Summary("Most valuable currencies (rates of " + date + ", " + today.source() + ")", top);

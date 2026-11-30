@@ -117,7 +117,7 @@ public class CurrencyAreasLayer implements DataLayer {
 			if (usd != null && !"USD".equals(c.code())) {
 				value.append(" · 1 ").append(c.code()).append(" = ").append(CurrencyValueLayer.format(usd)).append(" USD");
 			}
-			rows.add(new Row(c.label(), value.toString()));
+			rows.add(new Row(c.label(), value.toString(), null, c.code()));
 		}
 		String source = today == null ? "Unicode CLDR" : "Unicode CLDR; rates: " + today.source();
 		return Optional.of(new CountrySection(descriptor.id(), query.isPresent() ? "Currencies" : "Currencies in " + query, rows, source));

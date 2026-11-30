@@ -203,7 +203,11 @@ Supporting tools:
 - **Currency layers** (D7).
 - The layer contract gained link rows, summary tables, and log-scale and category legends. 85 passing tests.
 
-**Not started:** the QA screen, news retention, relations, travel advisories, a GDACS disasters layer and historical borders.
+- **Admin mode** (D8): local-only QA tools to promote, demote and hide stories, and to hide whole layers, layer items and leaders. 90 passing tests.
+
+- **Map round 2:** a 3D globe with a 2D/3D switch (D9), states/provinces and a gazetteer search for places and features (D10), an Update button with a site-wide 15-minute cooldown (D11), speaker totals and a "biggest first" language list (D3), and smooth live redrawing while panning and zooming. 92 passing tests.
+
+**Not started:** news retention, relations, travel advisories, a GDACS disasters layer and historical borders.
 
 1. **Skeleton:** Spring Boot ✅ + PostGIS ✅ + Flyway ✅; load Natural Earth borders ✅ (served as static GeoJSON for now).
 2. **Map v0:** OpenLayers page in Equal Earth showing borders; click a country → empty side panel.
@@ -287,6 +291,8 @@ classify(story, lists):
 - **Display:** pick a language → countries shaded by % of speakers. Countries where the language is spoken but **isn't official** are where it has spread "beyond its borders." The default view shows the most-spoken language per country.
 - **Country-level only**, since CLDR has no province detail. Province-level data can come later if needed.
 - **The time slider is disabled for this layer** and greyed out with a "present day only" note. Change over time is a possible much-later feature.
+- **Speakers worldwide:** the chosen language's total (first and second language, summed from CLDR's per-country population shares), plus how many countries speak it, where it's official, and the top six countries. These are estimates, labelled as such.
+- **Drop-down order:** languages with over 100 million speakers first (largest first), then the rest A–Z.
 
 ### D4. Paid data sources: deferred
 
@@ -335,6 +341,23 @@ The languages layer is only one of many. The foundation is built so **new data l
 - **Crisis track:** a separate term list (`news/crisis-terms.yml`) plus GDELT's violent-event codes. Crisis terms do *not* make a story Global.
 - **Not yet done:** a retention policy (GDELT adds ~20k rows a day; monthly counts should be kept and old rows pruned), and the D1 QA screen (it needs login protection before deployment).
 
+### D8. Admin is a separate, local-only instance, with no login (2026-11-30)
+
+- **How it runs:** the QA tools are the app's `admin` profile, started separately (`AdminApplication`, port 8090).
+  - It listens only on 127.0.0.1 and refuses to start otherwise unless `admin.allow-remote=true`, which is meant only for a private network or VPN.
+  - The public app never enables the profile, so admin pages (`admin-static/`) and `/admin/api/*` are 404 there.
+  - No authentication is needed, because nothing administrative is reachable from the internet.
+- **Database:** admin mode edits flags in whichever database it points at, local or production. The public app re-reads them within 30 seconds.
+- **What can be hidden** (hidden = still stored, just never shown):
+  - **Stories:** a `hidden` flag. They drop out of every count, layer and panel, and the row acts as a tombstone, so ingestion never takes the story in again. Promote / Demote / Clear set `tier_override` (decision D1).
+  - **Anything in a layer:** table `hidden_item(layer_id, item_id)`.
+    - `item_id = '*'` hides the whole layer.
+    - A feature id or region code hides that feature (e.g. a country in a shading layer, or one earthquake).
+    - A row id hides that row in summaries and country panels (e.g. a currency or language code). Layers also use the hidden set where it should change what they compute (a hidden currency leaves its countries unshaded).
+  - **Leaders:** `layer_id = 'leaders'`, by Wikidata id.
+- **Where it's applied:** the `Visibility` service, used by the public API controllers. Layers don't need to know about it unless hiding should change a calculation.
+- **Later, if wanted:** split admin into its own Maven module so the public artifact doesn't even contain the admin code, and add a "re-run classifier on all stories" action.
+
 ### D7. Currencies (2026-11-30)
 
 - **Where currencies are used:** Unicode CLDR's currency history. Each country's currencies come with from/to dates, back to 1900; at any date the first one in effect is the main currency.
@@ -343,3 +366,20 @@ The languages layer is only one of many. The foundation is built so **new data l
   - *Currency value*: today's value of each country's main currency against a chosen base, on a log scale, with the 10 most valuable currencies listed.
   - *Currency areas*: where a chosen currency is the main currency or also legal tender, on the full timeline.
 - **Country panel:** lists every currency in use, main first, with today's value when viewing the present.
+
+### D9. 3D globe beside the flat map (2026-11-30)
+
+- **How:** D3's orthographic projection drawn on a canvas (`js/globe.js`), using the same country shapes, shading colours, markers and areas as the flat map. No WebGL or 3D engine is needed for this amount of data.
+- **Switching:** the 2D/3D buttons keep the same place in view at the same ground scale (metres per pixel), measured from the middle of the part of the map the side panels don't cover. `mode=3d` in the link opens the globe, and `view=` follows the globe in flat-map terms, so a link works in either mode.
+- **Interaction:** drag to turn (with a short, capped glide), wheel or pinch to zoom, hover tooltips, click for the country panel or a marker's popup. Search and country links fly the globe there, framing a country's largest piece. On phones the globe centres itself above the country sheet.
+- **Not on the globe (yet):** state/province outlines and the hover outline of a state; they're 2D only.
+
+### D10. States, provinces and a place search (2026-11-30)
+
+- **Subdivisions:** Natural Earth 10m admin-1 (about 4,400 states, provinces, regions and constituent countries such as Scotland), simplified and served as `data/subdivisions.json`. A base-map toggle draws them. Hovering one names it and its country, and picking it in search shades it and opens its country's panel with "📍 name · kind".
+- **Search ("Find a country, state, city, or geographic feature"):** a gazetteer (`data/places.json`, built by `scripts/PrepareMapData.java places`) of countries, groupings like the Canary Islands or Wales, subdivisions, capitals and other cities, and physical features (mountains, lakes, rivers, seas, deserts, islands), all from Natural Earth. Matching is accent-blind (exact, then starts-with, then word-start, then contains), and capitals and big cities rank ahead of same-named regions.
+
+### D11. When data is collected, and the Update button (2026-11-30)
+
+- **Loading the page doesn't collect anything.** Collection runs on the server's schedule: news every 15 minutes, earthquakes fetched from USGS at most every 10 minutes, exchange rates every 6 hours. Each page load reads what's already collected.
+- **Update button:** collects the latest news (RSS + the newest GDELT file), earthquakes and exchange rates right away (`POST /api/refresh`). It has **one 15-minute cooldown for the whole site**, not per visitor, so it can't be used to hammer the sources. The panel shows when data was last collected and when the button unlocks (`GET /api/status`).

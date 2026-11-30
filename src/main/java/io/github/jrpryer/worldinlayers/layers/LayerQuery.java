@@ -5,20 +5,29 @@ import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.UnaryOperator;
 
 /**
  * What one layer is asked for: a timeline position plus the layer's option values.
  * At most one of {@code month} / {@code year} is set; neither means the present.
  * {@code options} always holds a value for every option the layer declares (defaults filled in).
+ * {@code hidden} holds the ids the admin has hidden in this layer. Matching features and rows are removed
+ * centrally anyway; a layer checks {@link #isHidden} only where hiding should change what it computes,
+ * e.g. leaving a hidden country out of a "most coverage" ranking.
  */
-public record LayerQuery(YearMonth month, Year year, Map<String, String> options) {
+public record LayerQuery(YearMonth month, Year year, Map<String, String> options, Set<String> hidden) {
 
 	public LayerQuery {
 		if (month != null && year != null) {
 			throw new IllegalArgumentException("Set a month or a year, not both");
 		}
 		options = options == null ? Map.of() : Map.copyOf(options);
+		hidden = hidden == null ? Set.of() : Set.copyOf(hidden);
+	}
+
+	public LayerQuery(YearMonth month, Year year, Map<String, String> options) {
+		this(month, year, options, Set.of());
 	}
 
 	public static LayerQuery present() {
@@ -31,6 +40,14 @@ public record LayerQuery(YearMonth month, Year year, Map<String, String> options
 
 	public String option(String key) {
 		return options.get(key);
+	}
+
+	public boolean isHidden(String id) {
+		return id != null && hidden.contains(id);
+	}
+
+	public LayerQuery withHidden(Set<String> ids) {
+		return new LayerQuery(month, year, options, ids);
 	}
 
 	/** Parses the {@code at} URL parameter: empty for the present, "YYYY-MM" for a month, "YYYY" for a year. */
