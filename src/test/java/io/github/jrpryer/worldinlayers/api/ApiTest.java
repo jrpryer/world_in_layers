@@ -1,0 +1,211 @@
+package io.github.jrpryer.worldinlayers.api;
+
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+import io.github.jrpryer.worldinlayers.layers.CountrySection;
+import io.github.jrpryer.worldinlayers.layers.DataLayer;
+import io.github.jrpryer.worldinlayers.layers.FeatureCollection;
+import io.github.jrpryer.worldinlayers.layers.FeatureCollection.Feature;
+import io.github.jrpryer.worldinlayers.layers.LayerDescriptor;
+import io.github.jrpryer.worldinlayers.layers.LayerKind;
+import io.github.jrpryer.worldinlayers.layers.LayerOption;
+import io.github.jrpryer.worldinlayers.layers.LayerQuery;
+import io.github.jrpryer.worldinlayers.layers.Row;
+import io.github.jrpryer.worldinlayers.layers.TimeSupport;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.context.annotation.Bean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+
+import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThan;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
+import static org.springframework.http.MediaType.APPLICATION_JSON;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Starts the whole app (real layers plus one stand-in layer) and calls the API like the browser would.
+ * Nothing here requests earthquake data, so the tests never contact USGS.
+ */
+@SpringBootTest
+@ActiveProfiles("test")
+class ApiTest {
+
+	/** A stand-in layer with one option, proving a layer plugs in by just being a bean. */
+	@TestConfiguration
+	static class StandInLayer {
+		@Bean
+		DataLayer standInLayer() {
+			return new DataLayer() {
+				@Override
+				public LayerDescriptor descriptor() {
+					return new LayerDescriptor("test-layer", "Test layer", "Stand-in layer for tests.",
+							"Testing", LayerKind.REGION_SHADING, TimeSupport.PRESENT_ONLY, "Test data",
+							List.of(new LayerOption("variant", "Variant", "a",
+									List.of(new LayerOption.Choice("a", "A"), new LayerOption.Choice("b", "B")))));
+				}
+
+				@Override
+				public FeatureCollection features(LayerQuery query) {
+					return FeatureCollection.of(List.of(Feature.region("FR", Map.of("value", 0.98, "variant", query.option("variant")))));
+				}
+
+				@Override
+				public Optional<CountrySection> countrySection(String iso, LayerQuery query) {
+					return Optional.of(new CountrySection("test-layer", "Test section",
+							List.of(new Row("Variant", query.option("variant"))), "Test data"));
+				}
+			};
+		}
+	}
+
+	@Autowired
+	private WebApplicationContext context;
+
+	private MockMvc mvc;
+
+	@BeforeEach
+	void setUp() {
+		mvc = MockMvcBuilders.webAppContextSetup(context).build();
+	}
+
+	// ---------------------------------------------------------------- classifier
+
+	@Test
+	void classifiesAHeadline() throws Exception {
+		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
+						.content("{\"title\":\"Central bank raises interest rates\",\"homeCountry\":\"br\"}"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.tier").value("GLOBAL"))
+				.andExpect(jsonPath("$.hits[*].list").value(hasItem("finance")));
+	}
+
+	@Test
+	void rejectsUnknownCountry() throws Exception {
+		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
+						.content("{\"title\":\"Anything\",\"homeCountry\":\"XX\"}"))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void rejectsMissingTitle() throws Exception {
+		mvc.perform(post("/api/classify").contentType(APPLICATION_JSON)
+						.content("{\"title\":\" \",\"homeCountry\":\"US\"}"))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void listsCountriesAndClassifierLists() throws Exception {
+		mvc.perform(get("/api/countries"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.length()").value(greaterThan(180)))
+				.andExpect(jsonPath("$[*].name").value(hasItem("France")));
+		mvc.perform(get("/api/classifier/lists"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$[*].id").value(hasItem("other_country")));
+	}
+
+	// ---------------------------------------------------------------- layers
+
+	@Test
+	void listsEveryRegisteredLayer() throws Exception {
+		mvc.perform(get("/api/layers"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$[*].id").value(hasItems("test-layer", "languages", "earthquakes",
+						"news-impact", "currency-value", "currency-areas")))
+				.andExpect(jsonPath("$[?(@.id == 'languages')].time").value(hasItem("PRESENT_ONLY")))
+				.andExpect(jsonPath("$[?(@.id == 'currency-areas')].time").value(hasItem("FULL_TIMELINE")))
+				.andExpect(jsonPath("$[?(@.id == 'earthquakes')].kind").value(hasItem("POINTS")))
+				.andExpect(jsonPath("$[?(@.id == 'earthquakes')].attribution").value(hasItem("U.S. Geological Survey (USGS)")));
+	}
+
+	@Test
+	void servesLayerDataAsGeoJsonWithOptions() throws Exception {
+		mvc.perform(get("/api/layers/test-layer"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.type").value("FeatureCollection"))
+				.andExpect(jsonPath("$.features[0].properties.region").value("FR"))
+				.andExpect(jsonPath("$.features[0].properties.variant").value("a"));
+		mvc.perform(get("/api/layers/test-layer").param("variant", "b"))
+				.andExpect(jsonPath("$.features[0].properties.variant").value("b"));
+		mvc.perform(get("/api/layers/test-layer").param("variant", "nope"))
+				.andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void languagesLayerServesRealData() throws Exception {
+		mvc.perform(get("/api/layers/languages").param("language", "es"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.features[*].properties.region").value(hasItems("MX", "ES", "US")))
+				.andExpect(jsonPath("$.legend.unit").value("%"));
+	}
+
+	@Test
+	void unknownLayerIsNotFound() throws Exception {
+		mvc.perform(get("/api/layers/no-such-layer")).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void presentOnlyLayerRejectsAPastDate() throws Exception {
+		mvc.perform(get("/api/layers/languages").param("at", "1950")).andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void badTimelinePositionIsRejected() throws Exception {
+		mvc.perform(get("/api/layers/test-layer").param("at", "last-week")).andExpect(status().isBadRequest());
+	}
+
+	// ---------------------------------------------------------------- country panel
+
+	@Test
+	void countryDetailGathersLeadersAndLayerSections() throws Exception {
+		mvc.perform(get("/api/countries/fr").param("test-layer.variant", "b"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.iso").value("FR"))
+				.andExpect(jsonPath("$.name").value("France"))
+				.andExpect(jsonPath("$.leaders").value(not(empty())))
+				.andExpect(jsonPath("$.sections[*].layerId").value(hasItems("test-layer", "languages", "news-impact", "currency-areas")))
+				.andExpect(jsonPath("$.sections[?(@.layerId == 'test-layer')].rows[0].value").value(hasItem("b")))
+				.andExpect(jsonPath("$.sections[?(@.layerId == 'currency-areas')].rows[0].label").value(hasItem("Euro (EUR)")));
+	}
+
+	@Test
+	void countryDetailInThePastKeepsOnlyHistoricalData() throws Exception {
+		// 1980: no leaders, languages or news (present-day / last-12-months layers), but currency history
+		mvc.perform(get("/api/countries/FR").param("at", "1980"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.leaders").value(empty()))
+				.andExpect(jsonPath("$.sections[*].layerId").value(contains("currency-areas")))
+				.andExpect(jsonPath("$.sections[0].title").value("Currencies in 1980"))
+				.andExpect(jsonPath("$.sections[0].rows[0].label").value("French Franc (FRF)"));
+	}
+
+	@Test
+	void countryDetailWorksForTerritoriesAndRejectsBadCodes() throws Exception {
+		mvc.perform(get("/api/countries/GL"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.sections[*].layerId").value(hasItem("languages")));
+		mvc.perform(get("/api/countries/F1")).andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void healthCheckIsUp() throws Exception {
+		mvc.perform(get("/actuator/health"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.status").value("UP"));
+	}
+}

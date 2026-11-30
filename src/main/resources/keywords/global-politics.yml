@@ -1,0 +1,51 @@
+# Global politics and international relations. Any match makes a story Global (decision D1).
+# Matching rules are described at the top of finance.yml.
+
+id: global_politics
+label: Global politics
+matchPlurals: true
+terms:
+  - treaty
+  - treaties
+  - summit
+  - ceasefire
+  - cease-fire
+  - truce
+  - peace talks
+  - peace deal
+  - peace agreement
+  - embassy
+  - embassies
+  - ambassador
+  - diplomat
+  - diplomatic
+  - diplomacy
+  - foreign minister
+  - foreign ministry
+  - foreign policy
+  - state visit
+  - bilateral
+  - multilateral
+  - geopolitical
+  - annexation
+  - invasion
+  - airstrike
+  - air strike
+  - missile strike
+  - nuclear weapon
+  - nuclear deal
+  - war crime
+  - genocide
+  - coup
+  - territorial dispute
+  - border dispute
+  - military alliance
+  - arms deal
+  - arms embargo
+  - embargo
+  - trade deal
+  - trade agreement
+  - free trade
+  - extradition
+  - refugee crisis
+  - humanitarian crisis

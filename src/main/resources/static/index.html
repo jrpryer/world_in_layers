@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>World in Layers</title>
+<meta name="description" content="An interactive world map that displays data and news from around the world, layer by layer.">
+<link rel="stylesheet" href="/webjars/ol/ol.css">
+<link rel="stylesheet" href="/css/map.css">
+<!-- Libraries are served from Maven WebJars (see pom.xml), so no CDN or Node build is involved. -->
+<script src="/webjars/proj4/dist/proj4.js"></script>
+<script src="/webjars/ol/dist/ol.js"></script>
+<script type="module" src="/js/main.js"></script>
+</head>
+<body>
+  <div id="map" class="map" tabindex="0" aria-label="World map in the Equal Earth projection. Use the search box to choose a country."></div>
+
+  <div id="loading" class="loading" role="status">Loading map…</div>
+
+  <header class="topbar card">
+    <div class="brand">
+      <h1>World in Layers</h1>
+      <span class="projection-tag" title="An equal-area projection: every country is shown at its true relative size. Endorsed by the UN General Assembly in 2026.">Equal Earth</span>
+    </div>
+    <label class="search">
+      <span class="visually-hidden">Find a country</span>
+      <input id="country-search" type="search" list="country-names" placeholder="Find a country…" autocomplete="off">
+      <datalist id="country-names"></datalist>
+    </label>
+  </header>
+
+  <aside id="layer-panel" class="card layer-panel" aria-label="Map layers">
+    <div class="panel-head">
+      <h2>Layers</h2>
+      <button id="layer-panel-toggle" class="icon-button" type="button" aria-expanded="true" aria-controls="layer-list" title="Collapse">
+        <span aria-hidden="true">–</span>
+      </button>
+    </div>
+    <div id="layer-list" class="layer-list"></div>
+    <p class="panel-foot"><a href="/classifier.html">Impact classifier</a> · <a href="https://github.com/jrpryer/world_in_layers" target="_blank" rel="noopener noreferrer">Source</a></p>
+  </aside>
+
+  <aside id="country-panel" class="card country-panel" aria-label="Country details" aria-live="polite" hidden></aside>
+
+  <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
+  <div id="popup" class="popup card" hidden></div>
+
+  <footer id="timeline" class="card timeline" aria-label="Timeline">
+    <div class="timeline-row">
+      <button id="timeline-prev" class="icon-button" type="button" title="Earlier" aria-label="Earlier">‹</button>
+      <div class="timeline-track">
+        <input id="timeline-slider" type="range" min="0" max="0" value="0" aria-label="Timeline position">
+        <div id="timeline-ticks" class="timeline-ticks" aria-hidden="true"></div>
+      </div>
+      <button id="timeline-next" class="icon-button" type="button" title="Later" aria-label="Later">›</button>
+      <output id="timeline-label" class="timeline-label" for="timeline-slider">Now</output>
+      <button id="timeline-now" class="text-button" type="button">Now</button>
+    </div>
+    <div class="timeline-foot">
+      <p id="timeline-note" class="timeline-note"></p>
+      <p id="attribution" class="attribution"></p>
+    </div>
+  </footer>
+</body>
+</html>

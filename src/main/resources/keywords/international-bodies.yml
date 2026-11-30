@@ -1,0 +1,59 @@
+# The UN and other international governing bodies. Any match makes a story Global (decision D1).
+# Matching rules are described at the top of finance.yml. Acronyms are case-sensitive, so "WHO" matches
+# the World Health Organization but "who" does not.
+
+id: international_bodies
+label: UN & international bodies
+matchPlurals: false
+terms:
+  - United Nations
+  - UN
+  - U.N.
+  - Security Council
+  - UN General Assembly
+  - United Nations General Assembly
+  - UNICEF
+  - UNESCO
+  - UNHCR
+  - World Health Organization
+  - WHO
+  - World Food Programme
+  - International Monetary Fund
+  - IMF
+  - World Bank
+  - World Trade Organization
+  - WTO
+  - NATO
+  - European Union
+  - EU
+  - European Commission
+  - European Parliament
+  - European Central Bank
+  - ECB
+  - G7
+  - G20
+  - Group of Seven
+  - Group of 20
+  - BRICS
+  - ASEAN
+  - African Union
+  - Arab League
+  - OPEC
+  - OPEC+
+  - Organization of American States
+  - OSCE
+  - OECD
+  - APEC
+  - Mercosur
+  - Gulf Cooperation Council
+  - Shanghai Cooperation Organisation
+  - International Criminal Court
+  - ICC
+  - International Court of Justice
+  - ICJ
+  - International Atomic Energy Agency
+  - IAEA
+  - Interpol
+  - Red Cross
+  - Red Crescent
+  - IPCC

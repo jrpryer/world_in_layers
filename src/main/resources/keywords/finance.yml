@@ -1,0 +1,56 @@
+# Finance & economy. Any match makes a story Global (docs/tooling-survey.md, decision D1).
+#
+# How terms match:
+#   - whole words/phrases only: "bank" would not match "riverbank"
+#   - ALL-CAPS terms (acronyms like GDP) are case-sensitive; everything else ignores case
+#   - matchPlurals: true also matches the term + "s"/"es" (tariff -> tariffs)
+#
+# Edit freely; every file in this folder is loaded at startup. Re-run the tests after editing.
+
+id: finance
+label: Finance & economy
+matchPlurals: true
+terms:
+  - stock market
+  - stock exchange
+  - Wall Street
+  - Dow Jones
+  - Nasdaq
+  - S&P 500
+  - FTSE
+  - Nikkei
+  - Hang Seng
+  - bond market
+  - bond yield
+  - treasury yield
+  - inflation
+  - deflation
+  - recession
+  - interest rate
+  - central bank
+  - Federal Reserve
+  - monetary policy
+  - tariff
+  - sanction
+  - trade war
+  - trade deficit
+  - trade surplus
+  - exchange rate
+  - currency crisis
+  - devaluation
+  - debt crisis
+  - sovereign debt
+  - debt default
+  - bailout
+  - credit rating
+  - oil price
+  - crude oil
+  - Brent crude
+  - commodity price
+  - supply chain
+  - GDP
+  - gross domestic product
+  - global economy
+  - world economy
+  - cryptocurrency
+  - Bitcoin

@@ -1,0 +1,163 @@
+/**
+ * The layer toggles, built entirely from GET /api/layers: groups, titles, time badges, option drop-downs,
+ * legends and data credits. Adding a layer on the server adds it here with no front-end change.
+ */
+const TIME_BADGE = {
+  PRESENT_ONLY: 'Today',
+  RECENT_MONTHS: 'Last 12 months',
+  FULL_TIMELINE: '1900 – today',
+};
+
+const TIME_HELP = {
+  PRESENT_ONLY: 'Present-day data only; hidden when the timeline is moved into the past.',
+  RECENT_MONTHS: 'Follows the timeline for the last 12 months.',
+  FULL_TIMELINE: 'Follows the timeline back to 1900.',
+};
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) {
+    node.className = className;
+  }
+  if (text !== undefined) {
+    node.textContent = text;
+  }
+  return node;
+}
+
+function checkbox(checked) {
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.checked = checked;
+  return input;
+}
+
+export function createLayerPanel(root, { descriptors, state, onToggle, onOption, onBase }) {
+  const rows = new Map();
+  root.replaceChildren();
+
+  const base = el('section', 'layer-group');
+  base.append(el('h3', null, 'Base map'));
+  for (const [id, label] of [['borders', 'Country borders'], ['grid', 'Latitude & longitude grid']]) {
+    const wrap = el('div', 'layer');
+    const row = el('label', 'layer-row');
+    const input = checkbox(state.base.has(id));
+    input.addEventListener('change', () => onBase(id, input.checked));
+    row.append(input, el('span', 'layer-title', label));
+    wrap.append(row);
+    base.append(wrap);
+  }
+  root.append(base);
+
+  const groups = new Map();
+  for (const d of descriptors) {
+    if (!groups.has(d.group)) {
+      const group = el('section', 'layer-group');
+      group.append(el('h3', null, d.group));
+      groups.set(d.group, group);
+      root.append(group);
+    }
+    groups.get(d.group).append(layerRow(d));
+  }
+
+  if (descriptors.length === 0) {
+    root.append(el('p', 'layer-status', 'No data layers are registered on the server yet.'));
+  }
+
+  function layerRow(d) {
+    const wrap = el('div', 'layer');
+    const row = el('label', 'layer-row');
+    const input = checkbox(state.layers.has(d.id));
+    const badge = el('span', 'badge', TIME_BADGE[d.time] || d.time);
+    badge.title = TIME_HELP[d.time] || '';
+    row.append(input, el('span', 'layer-title', d.title), badge);
+    row.title = d.description;
+
+    const body = el('div', 'layer-body');
+    body.append(el('p', 'layer-desc', d.description));
+    for (const option of d.options) {
+      const label = el('label', 'layer-option');
+      label.append(document.createTextNode(option.label));
+      const select = document.createElement('select');
+      for (const choice of option.choices) {
+        select.add(new Option(choice.label, choice.value));
+      }
+      select.value = state.options[d.id]?.[option.key] ?? option.defaultValue;
+      if (!select.value) {
+        select.value = option.defaultValue;
+      }
+      select.addEventListener('change', () => onOption(d, option.key, select.value));
+      label.append(select);
+      body.append(label);
+    }
+    const legend = el('div');
+    const summary = el('div', 'layer-summary');
+    const status = el('div', 'layer-status');
+    status.setAttribute('aria-live', 'polite');
+    body.append(legend, summary, status, el('div', 'layer-source', `Source: ${d.attribution}`));
+
+    input.addEventListener('change', () => onToggle(d, input.checked));
+    wrap.append(row, body);
+    rows.set(d.id, { wrap, input, body, legend, summary, status });
+    setOn(d.id, input.checked);
+    return wrap;
+  }
+
+  function setOn(id, on) {
+    const r = rows.get(id);
+    r.input.checked = on;
+    r.body.hidden = !on;
+    r.wrap.classList.toggle('on', on);
+    if (!on) {
+      r.status.textContent = '';
+      r.status.classList.remove('error');
+      r.legend.replaceChildren();
+      r.summary.replaceChildren();
+    }
+  }
+
+  /** A row whose label is a link stacks the link over its value; other rows are label | value. */
+  function summaryTable(rowsData) {
+    const table = el('table');
+    for (const r of rowsData) {
+      const tr = table.insertRow();
+      if (r.url) {
+        const cell = tr.insertCell();
+        cell.colSpan = 2;
+        const a = el('a', null, r.label);
+        a.href = r.url;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        cell.append(a, el('div', 'row-meta', r.value));
+      }
+      else {
+        tr.insertCell().textContent = r.label;
+        tr.insertCell().textContent = r.value;
+      }
+    }
+    return table;
+  }
+
+  return {
+    setChecked: setOn,
+    setStatus(id, { text = '', error = false } = {}) {
+      const r = rows.get(id);
+      r.status.textContent = text;
+      r.status.classList.toggle('error', error);
+    },
+    setLegend(id, element) {
+      rows.get(id).legend.replaceChildren(...(element ? [element] : []));
+    },
+    /** The layer's optional summary table (e.g. "Most valuable currencies today"). */
+    setSummary(id, summary) {
+      const target = rows.get(id).summary;
+      target.replaceChildren();
+      if (summary) {
+        target.append(el('div', 'summary-title', summary.title));
+        if (summary.rows.length) {
+          target.append(summaryTable(summary.rows));
+        }
+      }
+    },
+  };
+}

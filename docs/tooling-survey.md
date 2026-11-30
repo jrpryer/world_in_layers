@@ -1,0 +1,345 @@
+# Tooling Survey — world_in_layers
+
+A first pass at the tools, libraries, data sources and hosting options that could build the three parts of the project:
+
+1. **Ingest & classify** — collect world news, tag it by country, and sort it into *Regional / Global* impact (see [D1](#d1-impact-tiers-regional-and-global)), plus a *disaster / crisis* track.
+2. **Interactive map** — an Equal Earth world map with layers you can toggle, a focus view per country, and a timeline.
+3. **Web hosting** — deployed on your own domain, with no settings shared between visitors.
+
+This is a survey, not a decision. Each section ends with a **starting pick** that is easy to change later.
+
+_Last checked: 2026-11-30_
+
+---
+
+## 0. The big picture
+
+```
+ ┌───────────────────────── Java backend (Spring Boot) ─────────────────────────┐
+ │                                                                               │
+ │  Scheduled ingesters ──► Classifier ──► PostgreSQL + PostGIS ◄── REST/GeoJSON │
+ │  (GDELT, RSS, disaster     (keywords,      (articles, events,        API      │
+ │   feeds, advisories)        geoparsing)     borders, layers)          │       │
+ └───────────────────────────────────────────────────────────────────────┼───────┘
+                                                                         │
+                         Browser (JavaScript map library, Equal Earth) ◄─┘
+                         layer toggles · country focus · timeline (state kept in the browser)
+```
+
+**Key point:** even though the app is Java, **the map itself has to be drawn by JavaScript in the browser.** Java's job is to collect the data, store it, and serve it as JSON/GeoJSON. Every serious interactive web map runs in the browser.
+
+---
+
+## 1. Projection: Equal Earth
+
+- The UN General Assembly **endorsed the Equal Earth projection on 2026-09-04**. The resolution is non-binding and does not ban Mercator ([Visual Capitalist](https://www.visualcapitalist.com/mapped-new-world-map-un-endorsed-equal-earth/), [The Conversation](https://theconversation.com/as-the-un-adopts-an-equal-world-map-meet-the-three-geographers-who-disputed-how-the-earth-was-charted-2000-years-ago-293297), [Wikipedia](https://en.wikipedia.org/wiki/Equal_Earth_projection)).
+- The CRS code is **EPSG:8857** (WGS 84 / Equal Earth Greenwich). EPSG:8858 (Americas-centred) and EPSG:8859 (Asia-Pacific-centred) are the same projection with a different central meridian. They could help when re-centering on a focused country ([epsg.io/8857](https://epsg.io/8857)).
+- **Support today:**
+
+| Tool | Equal Earth support |
+|---|---|
+| **d3-geo** (JS) | Built in: `d3.geoEqualEarth()` |
+| **OpenLayers** (JS) | Through proj4js; there is an [official example](https://openlayers.org/en/latest/examples/equal-earth-geojson.html) |
+| **PostGIS** (DB) | `ST_Transform(geom, 8857)`, which uses PROJ (Equal Earth has been in PROJ since 5.2) |
+| **GeoServer** (Java server) | Any EPSG code, including 8857 |
+| **MapLibre GL / Mapbox GL** | ❌ Web Mercator / globe only, so **not a fit** |
+| **Leaflet** | ⚠️ Mercator-first; the Proj4Leaflet plugin works, but awkwardly |
+| **proj4j** (Java) | ⚠️ Unconfirmed. Not needed if the browser or PostGIS handles the projection |
+
+---
+
+## 2. Data sources
+
+### 2a. News ingestion
+
+| Source | What it gives you | Cost / access | Notes |
+|---|---|---|---|
+| **[GDELT 2.0](https://www.gdeltproject.org/)** | Worldwide news in 65+ languages, updated every 15 min; events with country codes, conflict/cooperation scores (CAMEO / Goldstein) and tone | Free, no key | **Best single fit.** The DOC 2.0 API searches the past year and the GEO API the past week; raw event files go back to 1979 |
+| RSS/Atom feeds (Reuters, AP, BBC, Al Jazeera, regional outlets) | Headlines + links from sources you choose | Free | Easy to control. Respect each site's terms |
+| Commercial news APIs (NewsAPI.org, NewsData.io, Event Registry / NewsAPI.ai, GNews, Mediastack) | Cleaner article metadata, some with categories/sentiment | Free tiers are limited; paid tiers cost money | Check free-tier rules carefully. Some forbid production use or delay results |
+| Wikipedia "Current events" portal + Wikidata | Curated major events by date | Free | Good for the **historical timeline** |
+
+> **Copyright note:** store the headline, link, source, date, short snippet and your tags, **not full article text**. Prefer APIs and RSS over raw scraping, and honour `robots.txt`.
+
+### 2b. Disasters & crises
+
+| Source | Coverage | Access |
+|---|---|---|
+| **[GDACS](https://www.gdacs.org/)** (UN/EU) | Earthquakes, cyclones, floods, volcanoes, droughts with green/orange/red alert levels | Free RSS/JSON, no key |
+| **[USGS Earthquake feeds](https://earthquake.usgs.gov/earthquakes/feed/)** | Global earthquakes, GeoJSON | Free |
+| **[NASA EONET](https://eonet.gsfc.nasa.gov/)** | Wildfires, storms, volcanoes, sea ice (natural events) | Free |
+| **[ReliefWeb API](https://apidoc.reliefweb.int/)** (UN OCHA) | Humanitarian crises, disasters, situation reports | Free; needs a registered `appname` |
+| [ACLED](https://acleddata.com/) / [UCDP](https://ucdp.uu.se/) | Armed conflict events (UCDP has history back to 1946/1989) | ACLED needs registration and has license terms; UCDP is open |
+
+### 2c. Borders (current & historical)
+
+| Dataset | Use | License |
+|---|---|---|
+| **[Natural Earth](https://www.naturalearthdata.com/)** | Countries (admin-0), states/provinces (admin-1); offers "point-of-view" variants for disputed borders | Public domain ✅ |
+| **[geoBoundaries](https://www.geoboundaries.org/)** | More detailed admin levels (ADM0–ADM5) | Open (CC-BY) ✅ |
+| GADM | Very detailed admin levels | ⚠️ Non-commercial only |
+| **[CShapes 2.0](https://icr.ethz.ch/data/cshapes/)** | State borders by date, **1886 → ~2019** | Open (academic). Ideal for the timeline's "year by year back to 1900" |
+| [historical-basemaps](https://github.com/aourednik/historical-basemaps) | Ready-made GeoJSON world maps by year | Open; self-described work in progress |
+
+> Borders are political. Pick one point of view (e.g. Natural Earth's default or UN view) and say so on the site.
+
+### 2d. Country focus panel
+
+| Need | Source |
+|---|---|
+| **Travel status** | US State Dept travel advisories (an official-looking JSON endpoint at `cadataapi.state.gov`, documented by [apis.io](https://apis.io/apis/state-dept/state-dept-travel-advisories-api/); still **to verify**) · UK FCDO advice through the GOV.UK Content API · Canada/Australia publish their own (to verify) |
+| **Notable relations** | GDELT events between country pairs (actor1 ↔ actor2), averaged on the Goldstein cooperation/conflict scale over 72h/30d. Optional extras: UN voting data, OpenSanctions (license terms apply) |
+| **Basic facts** | REST Countries, Wikidata, World Bank API |
+
+### 2e. Language spread beyond borders
+
+**Decided: present day only, from CLDR.** See [D3](#d3-languages-layer-present-day-only).
+
+- **[Unicode CLDR](https://cldr.unicode.org/)** `territoryInfo`: estimated speaker population for each language in each country. A good baseline for "where is language X spoken outside its home country." ⭐ Chosen.
+- **[Glottolog](https://glottolog.org/)**: open catalogue of languages with coordinates (CC-BY).
+- *(Deferred)* **Your own data:** GDELT records each article's source language, so you could measure *which languages are covering country X* over time.
+- *(Deferred, paid)* Ethnologue is the gold standard.
+
+---
+
+## 3. Java backend tooling
+
+| Concern | Starting pick | Alternatives |
+|---|---|---|
+| Framework | **Spring Boot 3.x** (works with your installed JDK 21) | Quarkus, Micronaut, Javalin (lighter) |
+| Build | **Gradle or Maven wrapper** (generated by [start.spring.io](https://start.spring.io)), so no global install is needed | — |
+| Scheduling ingest jobs | Spring `@Scheduled` | Quartz, JobRunr (has a dashboard) |
+| HTTP / RSS / HTML | Java `HttpClient`, **Rome** (RSS/Atom), **Jsoup** (HTML) | Readability4J (pulls the main article text) |
+| Keyword classification | Rules engine of your own + **PostgreSQL full-text search** or **Apache Lucene** analyzers (stemming, many languages) | — |
+| Language detection | **Lingua** (JVM, very accurate) | Apache Tika, OpenNLP |
+| "Which country is this about?" | **CLAVIN** (Java geoparser using the GeoNames gazetteer) + GDELT's own country tags | Apache OpenNLP NER (Stanford CoreNLP is GPL, so watch the license) |
+| Optional smarter classification | An LLM pass on articles where keyword rules are unclear (Anthropic publishes an official Java SDK) | — |
+| Geometry in Java | **JTS** (LocationTech) + **Hibernate Spatial** | GeoTools (large, full GIS toolkit) |
+| Database | **PostgreSQL + PostGIS** | + TimescaleDB if time-series queries get heavy |
+| Migrations | **Flyway** | Liquibase |
+| Map tile / feature server (optional, later) | **GeoServer** (Java, serves any EPSG including 8857) | Serve plain GeoJSON/TopoJSON from Spring at first |
+
+**Classifying impact:** decided. It is a keyword lookup with manual promote/demote QA; see [D1](#d1-impact-tiers-regional-and-global). Coverage counts and GDELT scores could become extra signals later, once the QA loop shows where keywords fall short.
+
+---
+
+## 4. Map / frontend tooling
+
+| Option | Pros | Cons |
+|---|---|---|
+| **OpenLayers + proj4js** ⭐ | Real map engine: layers on/off, zoom/pan, clicking a country, vector + raster layers, official Equal Earth example | Plainer look out of the box |
+| **D3.js (d3-geo)** | Built-in Equal Earth, full visual control, great for choropleths and animated transitions | You build zoom, hit-testing and layers yourself; SVG slows down with very detailed borders (use Canvas) |
+| Vaadin (pure Java UI) | Write the UI in Java; its Map component is built on OpenLayers | Keeps state on the server for every visitor (heavier hosting); custom-projection support needs checking |
+| MapLibre / Leaflet | Popular and fast | ❌ Wrong projection (see §1) |
+
+**Starting pick:** OpenLayers + proj4js for the map, with D3 helpers (scales, colour ramps, the timeline scrubber).
+
+Supporting tools:
+- **[Mapshaper](https://mapshaper.org/)** / **TopoJSON**: shrink border files 10–50× so the map loads fast.
+- **[QGIS](https://qgis.org/)** (desktop, free): inspect and fix geodata, and preview it in EPSG:8857.
+- UI shell: start with plain HTML + JS modules served by Spring (no Node needed). Move to **Vite + Svelte/React** if the UI grows.
+
+---
+
+## 5. Hosting, domain & per-visitor isolation
+
+### Keeping each visitor's session separate (requirement 3)
+- Make the public API **read-only and stateless**. Nothing a visitor does can change what another visitor sees.
+- Keep all view state (layers on/off, selected country, timeline position) **in the browser**: in-memory JS plus the **URL query string** (e.g. `?country=KE&t=2025-06&layers=borders,crisis`). That also makes views shareable and bookmarkable.
+- Use `sessionStorage` (per tab, cleared on close) instead of `localStorage` if anything must survive a page refresh.
+- Admin features (editing keyword lists, re-running ingest) go behind **Spring Security** on a separate path.
+
+### Packaging
+- **Jib** (Gradle/Maven plugin) builds container images **without Docker installed**.
+- Docker Desktop or Podman are useful locally for running PostGIS (`postgis/postgis` image). The alternative is the native PostgreSQL Windows installer + Stack Builder → PostGIS.
+
+### Where to run it
+
+| Option | Fit | Notes |
+|---|---|---|
+| **VPS** (Hetzner, DigitalOcean, Linode) + Docker Compose + **Caddy** | ⭐ Cheapest for an always-on scraper + database | You manage updates/backups; Caddy handles HTTPS automatically |
+| PaaS (Render, Railway, Fly.io) | Easiest deploys, managed Postgres | Confirm **PostGIS** support and always-on workers on the plan you pick |
+| Big cloud (AWS ECS/Beanstalk + RDS, GCP Cloud Run + Cloud SQL, Azure) | Scales furthest; RDS and Cloud SQL both support PostGIS | More setup and cost; scale-to-zero platforms need a separate scheduled job for ingest |
+
+### Domain & delivery
+- Registrar: Cloudflare Registrar, Porkbun, Namecheap, etc. Point an A/CNAME record at the host.
+- **Cloudflare** (free tier) in front: CDN caching for the large, rarely-changing border files, plus DDoS protection.
+- **GitHub Actions** (the repo is already on GitHub): build → test → push image → deploy.
+
+---
+
+## 6. What to install locally
+
+| Tool | Status on this machine |
+|---|---|
+| JDK 21 (Temurin) | ✅ installed |
+| Maven / Gradle | ❌ not needed globally if you use the generated wrapper (`mvnw` / `gradlew`) |
+| Docker Desktop or Podman | ❌ optional (handy for local PostGIS) |
+| PostgreSQL + PostGIS | ❌ needed (natively or in Docker) |
+| Node.js | ❌ only if you adopt a JS build tool (Vite) |
+| IDE | IntelliJ IDEA Community or VS Code + Java extensions |
+| QGIS | Recommended for geodata work |
+
+---
+
+## 7. Suggested build order
+
+**Done (2026-11-30):**
+- Spring Boot 4.2 skeleton.
+- The step-4 classifier with keyword lists and Wikidata-generated country and leader lists.
+- The layer contract (D5) and the read-only layer API.
+- **Map v0** (step 2): an OpenLayers + proj4 Equal Earth map.
+  - Natural Earth borders at two detail levels, and a lat/long grid.
+  - Hover tooltips, click or search to focus a country, and a country panel.
+  - The layer panel and timeline, with URL-based per-visitor state.
+  - Light/dark and phone layouts.
+- **Layers:** Major earthquakes (step 6's first hazard source, with the timeline back to 1900) and Languages (step 9).
+- 58 passing tests.
+
+- An `AREAS` layer kind for free-standing shapes, checked on the map with sample shapes.
+- **Database:** local PostgreSQL 19 + PostGIS 3.7, with separate dev and test databases and an app role (not the admin). Flyway's V1 migration creates the `story` table with the D1 QA columns. 64 passing tests.
+
+- **News collection** (D6): RSS + GDELT, located, classified and crisis-flagged, feeding the News impact layer and the country panel's headlines.
+- **Currency layers** (D7).
+- The layer contract gained link rows, summary tables, and log-scale and category legends. 85 passing tests.
+
+**Not started:** the QA screen, news retention, relations, travel advisories, a GDACS disasters layer and historical borders.
+
+1. **Skeleton:** Spring Boot ✅ + PostGIS ✅ + Flyway ✅; load Natural Earth borders ✅ (served as static GeoJSON for now).
+2. **Map v0:** OpenLayers page in Equal Earth showing borders; click a country → empty side panel.
+3. **Ingest v0:** pull from the GDELT DOC API + a few RSS feeds on a schedule; store articles tagged with country codes.
+4. **Classify v0:** YAML keyword lists + lookup classifier + sample-headline tests → Regional / Global; 72-hour choropleth layer.
+5. **QA v0:** login-protected page with Promote / Demote / Clear override, plus the disagreement report.
+6. **Disasters layer:** GDACS + USGS + EONET points and alerts.
+7. **Country panel:** article list, travel advisory, top relations from GDELT pair scores.
+8. **Timeline:** monthly for the last 12 months (own data); yearly to 1900 (Wikidata-seeded `historical_event` table + CShapes borders).
+9. **Language layer:** CLDR present-day data; time slider disabled for this layer.
+10. **Deploy:** container via Jib → host → domain + Cloudflare → GitHub Actions.
+
+---
+
+## Decisions (2026-11-30)
+
+### D1. Impact tiers: Regional and Global
+
+Each story gets one of **two** tiers. The earlier "local" tier is folded into Regional. Disaster/crisis stays a separate flag, independent of tier.
+
+- **Global:** the story's title or summary contains a term from any of the global lists below.
+- **Regional:** none of them match. The story only concerns the city or country where it happened.
+
+| Global list | Examples | Where the list comes from |
+|---|---|---|
+| Finance & economy | stock market, inflation, interest rates, central bank, tariff, sanctions, bailout, oil price, recession | Hand-written |
+| Global politics | treaty, summit, ceasefire, embassy, annexation, trade deal, diplomatic | Hand-written |
+| International bodies | UN, Security Council, NATO, EU, WHO, IMF, World Bank, WTO, G7, G20, ASEAN, African Union, OPEC, ICC | Hand-written, with aliases ("United Nations" = "UN") |
+| Named political leaders | Current heads of state and government | Generated from Wikidata (P35 / P6), refreshed weekly |
+| Other countries | Any country name or demonym other than the story's home country | Natural Earth / CLDR country names |
+
+**The classifier is a simple lookup, run on every story:**
+
+```
+classify(story, lists):
+    text = normalize(story.title + " " + story.summary)   // lowercase, strip accents
+    hits = []
+    for each list, for each term:
+        if wholeWordMatch(text, term): hits.add(list.name, term)
+    for each country != story.homeCountry:
+        if mentions(text, country.names + country.demonyms): hits.add("other_country", country)
+    return (hits.isEmpty() ? REGIONAL : GLOBAL, hits)
+```
+
+- **Same input, same answer.** Nothing is learned or random, so after editing a list you can re-run it over every stored story.
+- **Keyword lists live as YAML files in the repo** (`src/main/resources/keywords/*.yml`). That way every list change is tracked in git and reviewable. A unit test file of sample headlines with their expected tiers guards against regressions.
+- **Match whole words and phrases** so "bank" doesn't match "riverbank". Match acronyms case-sensitively, so "UN" doesn't match the French/Spanish word "un".
+- **Start with English-language sources** (GDELT's DOC API can filter by source language). Add translated lists later.
+- **Each story stores the terms that matched**, so the QA screen can show *why* it was tagged Global.
+- **Expect noise from "other countries"**: a local story that mentions a foreign tourist becomes Global. The QA loop will show how often that happens before we change any rule.
+- **Known noise to watch in QA:**
+  - Country names that are also other things: Georgia (US state), Jordan and Chad (first names), Turkey (the bird).
+  - Broad demonyms: "American" inside "Latin American", "Indian" in "Indian Ocean".
+  - Words like "summit" or "Red Cross" in purely local stories.
+  - Per D1 as written, **naming a country's own leader also counts as Global** (e.g. "Macron unveils pension reform" in France). Each leader's country is stored, so this is easy to narrow later if QA shows it's too broad.
+
+**Manual QA (early builds):**
+
+| Column | Purpose |
+|---|---|
+| `tier_auto` | What the classifier said. Rewritten on every re-run |
+| `tier_override` | Manual Promote → Global / Demote → Regional. Empty if not reviewed |
+| `override_by`, `override_at`, `override_note` | Who changed it, when, and why |
+| *effective tier* | `tier_override` if set, otherwise `tier_auto`. This is what the map shows |
+
+- A login-protected **QA page** lists recent stories with the matched terms highlighted. Each story has **Promote to Global**, **Demote to Regional** and **Clear override** buttons.
+- Re-running the classifier **never wipes a manual override**.
+- A **disagreement report** lists stories where the override ≠ auto, showing which terms to add or remove. Those reviewed stories become the classifier's test set. They are also the "tested method" for judging paid data later (D4).
+
+### D2. History before 1979: major events only, linked to Wikipedia
+
+- **Timeline:** month by month for the last 12 months, using the app's own ingested news (GDELT + RSS). Year by year before that, back to 1900.
+- **Older than 12 months:** a curated `historical_event` table with year, title, countries, Wikipedia URL and Wikidata ID. Only the title and link are stored, never article text.
+- **Seeding the table:** a Wikidata SPARQL query for wars, revolutions, treaties, independence, disasters and pandemics with a date and country. Rank events by how many Wikipedia language editions cover them ("sitelinks"), which is a good proxy for how major they were. Keep the top ~10–30 per year, then trim by hand with an include/exclude QA flag.
+- **Borders change with the slider**, using CShapes 2.0 (1886–2019; current borders after that).
+- Using the same table for 1979 → last year keeps one simple rule: our own data covers the last 12 months, and curated history covers everything older. GDELT's older records are mostly event codes without article links, so they wouldn't add much there.
+
+### D3. Languages layer: present day only
+
+- **Source:** Unicode CLDR `territoryInfo`, which lists each country's languages, % of population, and official status. It is free and updated regularly.
+- **Display:** pick a language → countries shaded by % of speakers. Countries where the language is spoken but **isn't official** are where it has spread "beyond its borders." The default view shows the most-spoken language per country.
+- **Country-level only**, since CLDR has no province detail. Province-level data can come later if needed.
+- **The time slider is disabled for this layer** and greyed out with a "present day only" note. Change over time is a possible much-later feature.
+
+### D4. Paid data sources: deferred
+
+- Start with free sources only: GDELT, RSS feeds, GDACS, USGS, NASA EONET, ReliefWeb, Natural Earth, CShapes, CLDR, Wikidata/Wikipedia.
+- Look at paid news APIs (or Ethnologue) once the classify → QA loop is working and tested. The D1 disagreement rate is the yardstick for whether a paid source actually helps.
+
+### D5. Layers are the extension point
+
+The languages layer is only one of many. The foundation is built so **new data layers can be added without touching the API or the map code**:
+
+- **One layer = one Java class** implementing `DataLayer`. Spring finds it automatically and lists it at `GET /api/layers`.
+- **Every layer returns GeoJSON**, which the browser map library reads directly.
+- **Four kinds, one generic renderer each:**
+  - `REGION_SHADING`: countries/provinces coloured by a value. Features carry a `region` code and no geometry; the map joins them to its border shapes.
+  - `AREAS`: shapes with their own outlines, **independent of countries and borders**, e.g. storm or flood zones, wildfire perimeters, language areas or historical empires. Each is drawn on its own map layer, and several can be on at once.
+  - `LINES`: e.g. relations between two countries.
+  - `POINTS`: e.g. earthquakes or disaster alerts.
+- **Stacking order:** base map < country shading < areas < lines < points, so small marks are never buried under large shapes.
+- **Shared timeline rules:** `PRESENT_ONLY` (slider greyed out, e.g. languages), `RECENT_MONTHS` (last 12 months), `FULL_TIMELINE` (recent months + yearly to 1900). The API rejects positions a layer can't serve.
+- **Grouping:** each layer names a group ("News", "Hazards", "People & culture", …) that the toggle panel lists it under.
+- **Options:** a layer can declare drop-downs (e.g. which language). Their values travel in the visitor's URL, and the server checks them against the allowed choices.
+- **Legend and data credit:** each response carries a `legend` (title, unit, min, max), and each layer names its source. The map shows both while the layer is on.
+- **Country panel:** a layer can add a section to the country focus panel by implementing `countrySection`.
+- **One shading layer at a time (for now):** turning on a second `REGION_SHADING` layer turns the first off, because two colour scales on the same countries can't be read together. Area, line and point layers stack freely. Letting some layers combine (e.g. two related shadings) may come later.
+
+**Built so far:**
+
+| Layer | Source | Kind | Time |
+|---|---|---|---|
+| News impact | RSS + GDELT | `REGION_SHADING` | last 12 months |
+| Major earthquakes | USGS | `POINTS` | full timeline |
+| Languages | CLDR | `REGION_SHADING` | present only |
+| Currency value | ExchangeRate-API / ECB | `REGION_SHADING` | present only |
+| Currency areas | CLDR currency history | `REGION_SHADING` | full timeline |
+
+**Planned:** disasters & crises as their own layer (GDACS), country relations, travel advisories, historical borders/events.
+
+### D6. News sources: RSS first, GDELT second (2026-11-30)
+
+- **RSS feeds** are the primary source because they carry real headlines and summaries, which the classifier needs. There are 15 English-language international outlets in `news/rss-feeds.yml`, read every 15 minutes.
+- **GDELT** adds worldwide coverage from its 15-minute event files: about 200 articles per file (~20,000 a day), each geolocated.
+  - GDELT's search (DOC) API isn't used, because it rate-limited even our first request.
+  - The event files carry no headlines, so titles are rebuilt from article URLs; addresses without a readable title are skipped.
+  - GDELT country codes are FIPS 10-4; they're converted with Wikidata's FIPS codes (P901).
+- **Locating:** an RSS story's country is the one whose name, demonym or capital its headline/summary mentions most (headline counts double). A GDELT story uses GDELT's own event location.
+- **Crisis track:** a separate term list (`news/crisis-terms.yml`) plus GDELT's violent-event codes. Crisis terms do *not* make a story Global.
+- **Not yet done:** a retention policy (GDELT adds ~20k rows a day; monthly counts should be kept and old rows pruned), and the D1 QA screen (it needs login protection before deployment).
+
+### D7. Currencies (2026-11-30)
+
+- **Where currencies are used:** Unicode CLDR's currency history. Each country's currencies come with from/to dates, back to 1900; at any date the first one in effect is the main currency.
+- **What they're worth:** ExchangeRate-API's open endpoint (160+ currencies, attribution required) with the European Central Bank's daily rates as fallback. If both fail, the last good rates are kept. Rates refresh every 6 hours.
+- **Two layers:**
+  - *Currency value*: today's value of each country's main currency against a chosen base, on a log scale, with the 10 most valuable currencies listed.
+  - *Currency areas*: where a chosen currency is the main currency or also legal tender, on the full timeline.
+- **Country panel:** lists every currency in use, main first, with today's value when viewing the present.

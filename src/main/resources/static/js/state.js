@@ -1,0 +1,73 @@
+/**
+ * Per-visitor view state.
+ *
+ * Everything a visitor changes (layers, options, timeline position, selected country, map view) lives in
+ * this object and in the page URL - nowhere else. Nothing is stored on the server or shared, so one
+ * visitor can never change what another sees (requirement 3), and any view can be shared as a link.
+ *
+ *   ?layers=earthquakes,languages&base=borders,grid&at=1964&country=JP&languages.language=es&view=2.5/0/0
+ */
+const DEFAULT_LAYERS = ['earthquakes'];
+const DEFAULT_BASE = ['borders', 'grid'];
+
+export function readState(search = window.location.search) {
+  const params = new URLSearchParams(search);
+  const list = (key, fallback) => (params.has(key) ? params.get(key).split(',').filter(Boolean) : fallback);
+
+  const options = {};
+  for (const [key, value] of params) {
+    const dot = key.indexOf('.');
+    if (dot > 0) {
+      const layer = key.slice(0, dot);
+      options[layer] = options[layer] || {};
+      options[layer][key.slice(dot + 1)] = value;
+    }
+  }
+
+  let view = null;
+  const parts = (params.get('view') || '').split('/').map(Number);
+  if (parts.length === 3 && parts.every(Number.isFinite)) {
+    view = { zoom: parts[0], center: [parts[1], parts[2]] };
+  }
+
+  const at = params.get('at');
+  return {
+    layers: new Set(list('layers', DEFAULT_LAYERS)),
+    base: new Set(list('base', DEFAULT_BASE)),
+    at: at && /^\d{4}(-\d{2})?$/.test(at) ? at : null,
+    country: params.get('country') || null,
+    options,
+    view,
+  };
+}
+
+let pending = null;
+
+/** Writes the state into the URL (replacing the history entry, so Back still leaves the page). */
+export function writeState(state) {
+  clearTimeout(pending);
+  pending = setTimeout(() => {
+    const params = new URLSearchParams();
+    params.set('layers', [...state.layers].join(','));
+    params.set('base', [...state.base].join(','));
+    if (state.at) {
+      params.set('at', state.at);
+    }
+    if (state.country) {
+      params.set('country', state.country);
+    }
+    for (const [layer, values] of Object.entries(state.options)) {
+      if (state.layers.has(layer)) {
+        for (const [key, value] of Object.entries(values)) {
+          params.set(`${layer}.${key}`, value);
+        }
+      }
+    }
+    if (state.view) {
+      const [x, y] = state.view.center;
+      params.set('view', `${state.view.zoom.toFixed(2)}/${Math.round(x)}/${Math.round(y)}`);
+    }
+    const query = params.toString().replaceAll('%2C', ',').replaceAll('%2F', '/');
+    history.replaceState(null, '', `${window.location.pathname}?${query}`);
+  }, 150);
+}

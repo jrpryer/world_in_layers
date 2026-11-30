@@ -1,0 +1,13 @@
+# Copy this file to config/application.properties (git-ignored) for local development.
+# Spring Boot loads ./config/application.properties automatically, on top of the packaged settings.
+#
+# One-time database setup, as the PostgreSQL admin (needs PostGIS installed, e.g. via Stack Builder):
+#   CREATE ROLE world_in_layers LOGIN PASSWORD '<choose a password>';
+#   CREATE DATABASE world_in_layers      OWNER world_in_layers ENCODING 'UTF8' TEMPLATE template0;
+#   CREATE DATABASE world_in_layers_test OWNER world_in_layers ENCODING 'UTF8' TEMPLATE template0;
+#   -- then, connected to EACH of the two databases:
+#   CREATE EXTENSION IF NOT EXISTS postgis;
+#
+# Tables are created and updated automatically by Flyway (src/main/resources/db/migration) at startup.
+
+spring.datasource.password=<the world_in_layers role's password>

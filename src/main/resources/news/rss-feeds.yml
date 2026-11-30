@@ -1,0 +1,43 @@
+# RSS / Atom feeds collected every 15 minutes (the primary news source; GDELT adds wider coverage).
+# Only the headline, summary, link and date are stored, never full articles. Respect each outlet's terms.
+#
+#   name:     shown as the story's source
+#   url:      the feed address (RSS 2.0, RSS 1.0/RDF or Atom)
+#   country:  optional ISO code for national outlets: where a story happened when it names no country itself
+#
+# Every feed here answered with valid items when added (2026-11-30). English only for now, because the
+# impact classifier's keyword lists are English.
+
+feeds:
+  - name: "BBC News"
+    url: "https://feeds.bbci.co.uk/news/world/rss.xml"
+  - name: "Al Jazeera"
+    url: "https://www.aljazeera.com/xml/rss/all.xml"
+  - name: "NPR"
+    url: "https://feeds.npr.org/1004/rss.xml"
+  - name: "The Guardian"
+    url: "https://www.theguardian.com/world/rss"
+  - name: "DW"
+    url: "https://rss.dw.com/rdf/rss-en-world"
+  - name: "France 24"
+    url: "https://www.france24.com/en/rss"
+  - name: "Euronews"
+    url: "https://www.euronews.com/rss"
+  - name: "Sky News"
+    url: "https://feeds.skynews.com/feeds/rss/world.xml"
+  - name: "UN News"
+    url: "https://news.un.org/feed/subscribe/en/news/all/rss.xml"
+  - name: "ReliefWeb"
+    url: "https://reliefweb.int/updates/rss.xml"
+  - name: "Africanews"
+    url: "https://www.africanews.com/feed/rss"
+  - name: "South China Morning Post"
+    url: "https://www.scmp.com/rss/91/feed"
+  - name: "MercoPress"
+    url: "https://en.mercopress.com/rss"
+  - name: "The Times of India"
+    url: "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"
+    country: "IN"
+  - name: "The Japan Times"
+    url: "https://www.japantimes.co.jp/feed/"
+    country: "JP"

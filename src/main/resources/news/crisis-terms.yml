@@ -1,0 +1,68 @@
+# Disaster & crisis track: a story whose title or summary contains any of these is flagged as a crisis.
+# This is separate from the Regional/Global impact tier (these words do NOT make a story Global).
+# Same matching rules as the keyword lists in src/main/resources/keywords/ (see finance.yml).
+
+id: crisis
+label: Disasters & crises
+matchPlurals: true
+terms:
+  # natural hazards
+  - earthquake
+  - tsunami
+  - hurricane
+  - typhoon
+  - cyclone
+  - tornado
+  - flood
+  - flooding
+  - flash flood
+  - landslide
+  - mudslide
+  - wildfire
+  - bushfire
+  - forest fire
+  - volcano
+  - volcanic eruption
+  - drought
+  - heatwave
+  - heat wave
+  - blizzard
+  - avalanche
+  # health
+  - epidemic
+  - pandemic
+  - outbreak
+  - cholera
+  - Ebola
+  - mpox
+  - famine
+  - starvation
+  # conflict & violence
+  - war
+  - airstrike
+  - air strike
+  - shelling
+  - bombing
+  - explosion
+  - massacre
+  - terror attack
+  - terrorist attack
+  - mass shooting
+  - hostage
+  - coup
+  - riot
+  - insurgent
+  - militant
+  # humanitarian & emergencies
+  - refugee
+  - displaced
+  - evacuation
+  - evacuated
+  - humanitarian crisis
+  - state of emergency
+  - death toll
+  - casualties
+  - building collapse
+  - shipwreck
+  - plane crash
+  - derailment

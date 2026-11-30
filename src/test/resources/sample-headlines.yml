@@ -1,0 +1,61 @@
+# Regression set for the impact classifier, run against the REAL keyword, country and leader lists.
+# Each story has the tier a human reviewer expects.
+#
+# When QA promotes or demotes a story and you change a list to fix it, add the story here so the fix
+# stays fixed. Avoid relying on a specific leader's name: leaders change when the lists are refreshed.
+
+- title: "City council approves new bike lanes downtown"
+  home: US
+  expect: REGIONAL
+- title: "Flooding closes schools across Kerala"
+  home: IN
+  expect: REGIONAL
+- title: "Local bakery wins best croissant award"
+  home: GB
+  expect: REGIONAL
+- title: "Who will win the mayoral race?"
+  home: US
+  expect: REGIONAL
+- title: "Democratic Republic of the Congo opens new rail line in Kinshasa"
+  home: CD
+  expect: REGIONAL
+- title: "Equatorial Guinea hosts regional football tournament"
+  home: GQ
+  expect: REGIONAL
+- title: "South Sudan opens new hospital in Juba"
+  home: SS
+  expect: REGIONAL
+- title: "Texas governor signs school funding bill"
+  home: US
+  expect: REGIONAL
+- title: "Riverbank restoration project begins in Brisbane"
+  home: AU
+  expect: REGIONAL
+- title: "Kenyan runners dominate Nairobi marathon"
+  home: KE
+  expect: REGIONAL
+
+- title: "Central bank raises interest rates to curb inflation"
+  home: BR
+  expect: GLOBAL
+- title: "France and Germany sign defence treaty"
+  home: FR
+  expect: GLOBAL
+- title: "WHO declares outbreak a public health emergency"
+  home: CH
+  expect: GLOBAL
+- title: "New tariffs on steel imports spark protests in Ohio"
+  home: US
+  expect: GLOBAL
+- title: "Mexican tourists flock to Texas beaches"
+  home: US
+  expect: GLOBAL
+- title: "UN Security Council meets on ceasefire"
+  home: US
+  expect: GLOBAL
+- title: "Nigeria's exports rise as crude oil prices climb"
+  home: NG
+  expect: GLOBAL
+- title: "Republic of the Congo election results announced"
+  home: CD
+  expect: GLOBAL
