@@ -264,6 +264,7 @@ export function createCountryPanel(root, {
     const close = el('button', 'icon-button', '×');
     close.type = 'button';
     close.setAttribute('aria-label', 'Close country details');
+    close.title = 'Close (or right-click the map; long-press on a touch screen)';
     close.addEventListener('click', onClose);
     top.append(close);
     const meta = el('p', 'country-meta');

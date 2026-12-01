@@ -131,6 +131,8 @@ h1, h2, h3 { margin: 0; }
 
 .map { position: fixed; inset: 0; background: var(--page); }
 .globe { position: fixed; inset: 0; width: 100vw; height: 100vh; background: var(--page); }
+/* a long press on the map deselects (main.js): no text selection or iPhone callout getting in the way */
+.map, .globe { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .globe[hidden] { display: none; }
 /* the search pin on the globe: a dot with its name above, like the flat map's */
 .globe-pin { position: relative; width: 0; height: 0; pointer-events: none; }

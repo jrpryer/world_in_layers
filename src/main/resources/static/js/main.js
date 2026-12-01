@@ -66,6 +66,7 @@ ctx.basemap = basemap;
 ctx.markerScale = () => Math.min(1, Math.max(0.5, (map.getSize()?.[0] || 1100) / 1100));
 
 map.on('change:size', () => {
+  updateMinZoom(); // a bigger or smaller window changes how small the whole world gets
   for (const e of active.values()) {
     e.renderer.restyle();
     if (e.data) {
@@ -85,7 +86,26 @@ function countryPadding() {
 function fitWorld() {
   map.updateSize();
   view.fit(worldExtent, { padding: worldPadding() });
-  view.setMinZoom(Math.max(0, view.getZoom() - 0.5));
+  updateMinZoom();
+}
+
+/** How many zoom steps past the whole world the flat map goes out: 3, where the world is an eighth of that size. */
+const ZOOM_OUT_PAST_WORLD = 3;
+
+/**
+ * The flat map's zoom-out limit, from the whole world in view in this window (not from wherever the view is: a
+ * link that opens zoomed in used to stop 3 steps out from there, short of the world). It used to be half a step
+ * past the whole world; the user wanted much further. Zoom can go below 0 (OpenLayers numbers it from a fixed
+ * resolution), so this works on any screen. Rechecked when the window changes size.
+ */
+function updateMinZoom() {
+  const size = map.getSize();
+  if (!size || !size[0] || !size[1]) {
+    return;
+  }
+  const [top, right, bottom, left] = worldPadding();
+  const world = view.getResolutionForExtent(worldExtent, [Math.max(1, size[0] - left - right), Math.max(1, size[1] - top - bottom)]);
+  view.setMinZoom(view.getZoomForResolution(world) - ZOOM_OUT_PAST_WORLD);
 }
 
 // ------------------------------------------------------------------ data layers
@@ -1530,6 +1550,9 @@ function hidePopup() {
 }
 
 map.on('singleclick', (event) => {
+  if (justLongPressed()) {
+    return; // the finger lifting after a long press (which let go of the selection) isn't a tap
+  }
   const plane = currentPlanes.length ? basemap.planeAtPixel(map, event.pixel) : null;
   if (plane) {
     selectFlight(plane);
@@ -1561,12 +1584,78 @@ map.on('singleclick', (event) => {
   }
 });
 
+/** Lets go of whatever is selected: the card, a country or state, a place's pin, an airport or flight, a popup. */
+function deselectAll() {
+  hidePopup();
+  tooltip.hidden = true;
+  clearCountry();
+  globe.render();
+}
+
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    hidePopup();
-    clearCountry();
+    deselectAll();
   }
 });
+
+/**
+ * Right-click on the map (flat or globe) deselects, as Escape does; on a touch screen, a long press. The press is
+ * timed here rather than left to the browser's own context menu, which iPhones don't send for it; a two-finger
+ * tap would be hard to tell from the start of a pinch.
+ */
+const LONG_PRESS_MS = 550;
+let press = null; // the touch being held: { id, x, y, timer, fired }
+let longPressEndedAt = -Infinity;
+
+function justLongPressed() {
+  return Boolean(press?.fired) || performance.now() - longPressEndedAt < 700;
+}
+
+function endPress(event) {
+  if (press && event.pointerId === press.id) {
+    clearTimeout(press.timer);
+    if (press.fired) {
+      longPressEndedAt = performance.now(); // the click the lifting finger makes is ignored (justLongPressed)
+    }
+    press = null;
+  }
+}
+
+for (const surface of [$('map'), $('globe')]) {
+  surface.addEventListener('contextmenu', (event) => {
+    event.preventDefault(); // no browser menu over the map
+    if (press) {
+      press.fired = true; // Android reports the long press itself: same as ours
+      clearTimeout(press.timer);
+    }
+    deselectAll();
+  });
+  surface.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'touch') {
+      return;
+    }
+    if (press) { // a second finger: a pinch or pan, not a press
+      clearTimeout(press.timer);
+      press = null;
+      return;
+    }
+    const held = { id: event.pointerId, x: event.clientX, y: event.clientY, fired: false };
+    held.timer = setTimeout(() => {
+      held.fired = true;
+      navigator.vibrate?.(15);
+      deselectAll();
+    }, LONG_PRESS_MS);
+    press = held;
+  });
+  surface.addEventListener('pointermove', (event) => {
+    if (press && event.pointerId === press.id && !press.fired && Math.hypot(event.clientX - press.x, event.clientY - press.y) > 10) {
+      clearTimeout(press.timer); // dragging the map, not pressing
+      press = null;
+    }
+  });
+  surface.addEventListener('pointerup', endPress);
+  surface.addEventListener('pointercancel', endPress);
+}
 
 // ------------------------------------------------------------------ hold a number key to show a layer
 
@@ -2005,6 +2094,9 @@ function globeHover(hit, clientX, clientY) {
 }
 
 function globeClick(hit) {
+  if (justLongPressed()) {
+    return; // the finger lifting after a long press (which let go of the selection) isn't a tap
+  }
   hidePopup();
   tooltip.hidden = true;
   if (hit?.type === 'plane') {
@@ -2214,10 +2306,11 @@ async function start() {
   applyBase();
   const linkHasView = state.view !== null; // decided now: the map and globe fill state.view in as they settle
   if (state.view) {
+    // the zoom-out limit first: a link saved zoomed far out (zoom below 0) would otherwise be clamped to 0
+    map.updateSize();
+    updateMinZoom();
     view.setCenter(state.view.center);
     view.setZoom(state.view.zoom);
-    map.updateSize();
-    view.setMinZoom(Math.max(0, view.getZoom() - 3));
   }
   else {
     fitWorld();
