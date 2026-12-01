@@ -152,6 +152,23 @@ parked.
   - Other aircraft around the selected airport (an ADS-B area query).
   - The flight's track so far.
   - The flight's gate highlighted when known.
+- [ ] **4. Dated flights and trips** (asked for 2026-12-01; for later, as Flighty does it):
+  - **A flight on a given day.** Pick the date a flight number flies, so the card finds that day's flight
+    (routes and times can differ by day, and one number can have several legs). Today's adsbdb route is the
+    one "usually flown", with no dates.
+  - **Trips: connecting flights strung together.** For example, BA286 on 12 March, then BA117 the next day.
+    The card shows the trip as a whole, the route as one line, and each leg's local times. Trips can be days
+    ahead and are kept in the link like everything else (`trip=BA286@2027-03-12,BA117@2027-03-13`), or in the
+    browser for a "my trips" list. There are no accounts.
+  - **Connections:** the time between landing and the next boarding, with a warning when it's tight. Also
+    the walking time between gates, worked out from OpenStreetMap's gate positions and footways in the
+    globe's close-up tiles (aeroway=gate, footway), when both gates are known.
+  - **Data:** scheduled times, dates and gates aren't in free data (see the table above). Two ways:
+    - **Free:** the visitor types the times and gates from their booking. The app supplies the airports,
+      weather, time zones, live positions on the day, connection times and gate-to-gate walks.
+    - **Paid (phase 2):** a schedule source fills them in. AeroAPI's Personal tier, AeroDataBox and
+      aviationstack's free 100 requests a month are the candidates; check what each gives for future dates.
+      Free-data-only still stands, so this needs the user's OK first.
 
 ### [x] Detailed airport maps and terrain (done 2026-12-01)
 
@@ -198,6 +215,15 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
   for collected news.
 
 ## Done
+
+- [x] **Map and tools polish** (survey D26–D31, 2026-12-01, the user's requests):
+  - City, town and airport names on the globe are clickable. Countries and regions come from Overture Maps
+    (OpenStreetMap's borders and coastlines) at every zoom.
+  - The 2D/3D hand-over keeps the scale, with a lock to stop it. The flat map zooms further out.
+  - Every source is in an [i] box by the title. Right-click (or a long press) deselects.
+  - **Size comparisons:** drag copies of countries or states over the map.
+  - **Your own colours:** recolour layers and copies, with default colours for six shading layers.
+  - Relations follows the selected country. Keys 9 and 0 cover all of Travel and all of Hazards.
 
 - [x] **Timeline: Now on the track, months that open out** (survey D23, 2026-12-01, the user's request).
   - The separate Now button is gone; the "Now" at the end of the track is the button.
