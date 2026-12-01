@@ -17,7 +17,7 @@ import { api, getJson } from './api.js';
 import { createSearch } from './search.js';
 import { createGlobe, DETAIL_ATTRIBUTION } from './globe.js';
 import { flagsFor, hasFlag } from './flags.js';
-import { capitalsOf } from './places.js';
+import { capitalsOf, fold, loadAirports, loadPlaces } from './places.js';
 
 const $ = (id) => document.getElementById(id);
 const narrow = () => window.matchMedia('(max-width: 760px)').matches;
@@ -35,9 +35,11 @@ const view = new ol.View({
   projection,
   center: [0, 0],
   zoom: 2,
-  // one step past the deepest flat view (zoom 7, about 1 km a pixel): reaching it hands over to the globe,
-  // which can show street-level detail in the right place (see HANDOVER_ZOOM)
-  maxZoom: 8,
+  // past the deepest flat view (zoom 7, about 1 km a pixel): going beyond HANDOVER_ZOOM hands over to the globe,
+  // which can show street-level detail in the right place. 9, not 8: OpenLayers keeps whole zoom steps from the
+  // minimum zoom, and fitWorld's minimum is fractional (e.g. 0.77), so the real limit is a little under this
+  // (7.77 with maxZoom 8, and with some window sizes under HANDOVER_ZOOM, so the hand-over never came)
+  maxZoom: 9,
   enableRotation: false,
   // allow panning a little past the edge of the world, never further
   extent: ol.extent.buffer(worldExtent, ol.extent.getWidth(worldExtent) * 0.15),
@@ -829,10 +831,11 @@ function selectSubdivision(get) {
 }
 
 /** Picked in the search box: zoom there, outline or pin it, and open its country's panel. */
-async function goToPlace(place) {
+/** @param fit frame the place (from search); false for a name clicked on the map, which stays where it is */
+async function goToPlace(place, { fit: frame = true } = {}) {
   hidePopup();
   if (historyFeatures) {
-    await goToPlaceInThePast(place);
+    await goToPlaceInThePast(place, { fit: frame });
     return;
   }
   if (place.kind === 'country' && place.code && basemap.feature(place.code)) {
@@ -875,6 +878,9 @@ async function goToPlace(place) {
     countryPanel.close();
   }
   const fit = (animate) => basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isSubdivision ? 6 : 5.5, { animate });
+  if (!frame) {
+    return;
+  }
   if (is3d()) {
     flyGlobeLike(() => fit(false));
   }
@@ -887,7 +893,7 @@ async function goToPlace(place) {
  * On a past year, a searched place selects the state it belonged to that year (Paris in 1942 is in France;
  * Kyiv in 1960 in the Soviet Union), named in the card. Without one, today's country as usual.
  */
-async function goToPlaceInThePast(place) {
+async function goToPlaceInThePast(place, { fit: frame = true } = {}) {
   const past = basemap.historyAtCoordinate(ol.proj.fromLonLat([place.lon, place.lat], projection));
   const isCountry = place.kind === 'country';
   const fit = (animate) => basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isCountry ? 5 : 6, { animate });
@@ -895,7 +901,7 @@ async function goToPlaceInThePast(place) {
     const saved = historyFeatures;
     historyFeatures = null; // nothing of that year here: fall back to today's country
     try {
-      await goToPlace(place);
+      await goToPlace(place, { fit: frame });
     }
     finally {
       historyFeatures = saved;
@@ -905,6 +911,9 @@ async function goToPlaceInThePast(place) {
   basemap.setSelectedPlaces([]);
   setPin(isCountry ? null : [place.lon, place.lat], place.name);
   selectPast(past, { fit: false, place: isCountry ? null : { name: place.name, kind: place.kind, parent: place.parent } });
+  if (!frame) {
+    return;
+  }
   if (is3d()) {
     flyGlobeLike(() => fit(false));
   }
@@ -1775,13 +1784,14 @@ const globe = createGlobe({
   onLeave: () => { tooltip.hidden = true; },
   onClick: globeClick,
   onMove: placeGlobePopup,
+  airportCode: airportWithCard,
   // keep the link's view= in step with the globe, written in flat-map terms so it works in both modes
   onViewChange: (globeView) => {
     if (is3d() && globeView) {
       const { center, resolution } = flatViewFor(globeView);
       state.view = { center, zoom: Math.max(view.getMinZoom(), view.getZoomForResolution(resolution)) };
       writeState(state);
-      if (handedOver && state.view.zoom < FLAT_MAX_ZOOM - 0.5) {
+      if (handedOver && !state.lock && state.view.zoom < FLAT_MAX_ZOOM - 0.5) {
         // zoomed back out after the flat map handed over: back to the flat map
         handedOver = false;
         setMode('2d');
@@ -1844,6 +1854,14 @@ function globeHover(hit, clientX, clientY) {
     ]);
     return;
   }
+  if (hit.type === 'town') {
+    placeTooltip(clientX, clientY, [line('strong', p.name), line('span', capitalise(p.kind || 'place'))]);
+    return;
+  }
+  if (hit.type === 'airport') {
+    placeTooltip(clientX, clientY, [line('strong', p.name), line('span', [p.iata, p.icao].filter(Boolean).join(' · '))]);
+    return;
+  }
   const coordinate = hit.lonLat ? ol.proj.fromLonLat(hit.lonLat, projection) : null;
   if (hit.type === 'sea') {
     const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
@@ -1885,6 +1903,12 @@ function globeClick(hit) {
   else if (hit?.type === 'feature' && hit.properties.airport) {
     selectAirport(hit.properties.airport, { fit: false });
   }
+  else if (hit?.type === 'airport') {
+    selectAirport(hit.properties.code, { fit: false });
+  }
+  else if (hit?.type === 'town') {
+    pickTown(hit.properties, hit.lonLat);
+  }
   else if (hit?.type === 'feature') {
     showPopupAt(hit.properties, hit.layerId, hit.lonLat);
   }
@@ -1905,43 +1929,120 @@ function globeClick(hit) {
   }
 }
 
+const capitalise = (text) => text.charAt(0).toUpperCase() + text.slice(1);
+
+/** IATA and ICAO codes of the airports that have a card (OurAirports' scheduled-service list), once loaded. */
+let airportCodes = null;
+let airportCodesLoading = null;
+
+/**
+ * The code to open an airport's card by, if the app has one for it; null otherwise, or while the list is still
+ * loading (it starts loading on the first ask, so it's ready by the time a name is clicked).
+ */
+function airportWithCard(...codes) {
+  if (!airportCodes) {
+    airportCodesLoading = airportCodesLoading || loadAirports()
+      .then((list) => { airportCodes = new Set(list.flatMap((a) => [a.icao, a.iata]).filter(Boolean)); })
+      .catch(() => { airportCodesLoading = null; });
+    return null;
+  }
+  return codes.find((c) => c && airportCodes.has(c)) || null;
+}
+
+/** How far a map label may sit from the gazetteer's point for the same city (Natural Earth and OSM differ). */
+const SAME_TOWN_KM = 40;
+
+/**
+ * A city, town or village name clicked on the globe's close-up map: opens it as if it had been searched for,
+ * without moving the map. The gazetteer's entry is used when there is one (Wikidata id, flag, region); a
+ * smaller place still gets a card, named as the map names it, in the country it sits in.
+ */
+async function pickTown({ name, localName, kind, iso }, [lon, lat]) {
+  let known = null;
+  try {
+    const { all } = await loadPlaces();
+    const names = new Set([name, localName].filter(Boolean).map(fold));
+    let best = Infinity;
+    for (const p of all) {
+      if ((p.kind === 'city' || p.kind === 'capital city') && names.has(p.folded)) {
+        const km = distanceKm([lon, lat], [p.lon, p.lat]);
+        if (km < SAME_TOWN_KM && km < best) {
+          best = km;
+          known = p;
+        }
+      }
+    }
+  }
+  catch {
+    // no gazetteer: the map's own name will do
+  }
+  const place = known || { name, kind: kind || 'place', parent: null, code: null, iso, lon, lat, bbox: null, rank: 4, wikidata: null };
+  await goToPlace(place, { fit: false });
+}
+
+/** Great-circle distance in kilometres between two [lon, lat] points. */
+function distanceKm([lon1, lat1], [lon2, lat2]) {
+  const rad = Math.PI / 180;
+  const a = Math.sin(((lat2 - lat1) * rad) / 2) ** 2
+    + Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(((lon2 - lon1) * rad) / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(a));
+}
+
 function is3d() {
   return state.mode === '3d';
 }
 
 /**
  * The flat map's deepest zoom (about 1 km a pixel). Past it Equal Earth can't place street-level map tiles, so
- * zooming further in (to anything over HANDOVER_ZOOM) hands over to the globe at the same spot, and zooming the
- * globe back out below the flat map's deepest zoom returns to the flat map. Only an automatic hand-over goes
- * back by itself; choosing 3D with the switch stays.
+ * zooming further in (to anything over HANDOVER_ZOOM) hands over to the globe at the same spot and scale, and
+ * zooming the globe back out below the flat map's deepest zoom returns to the flat map. Only an automatic
+ * hand-over goes back by itself; choosing 3D with the switch stays. Choosing 2D from closer in lands at this
+ * zoom, just short of the hand-over, so the flat map stays until zoomed in again. The lock under the switch
+ * (state.lock) turns both hand-overs off: the map type then only changes with the switch.
  */
 const FLAT_MAX_ZOOM = 7;
 const HANDOVER_ZOOM = FLAT_MAX_ZOOM + 0.25;
 let handedOver = false;
 
 map.on('moveend', () => {
-  if (!is3d() && view.getZoom() > HANDOVER_ZOOM) {
+  if (!is3d() && !state.lock && view.getZoom() > HANDOVER_ZOOM) {
     handOverToGlobe();
   }
 });
 
-function handOverToGlobe() {
-  // where to carry on in: the open airport's card, else what the flat map zoomed in on (its centre; a mouse-wheel
-  // zoom has already moved the centre towards the pointer)
-  const target = state.airport && airportCard
-    ? [airportCard.airport.lon, airportCard.airport.lat]
-    : ol.proj.toLonLat(view.getCenter(), projection);
-  view.setZoom(FLAT_MAX_ZOOM); // the globe takes the scale the flat map stopped at
-  const mpp = view.getResolution() / 16; // on in to the close-up: runways and roads show at about 60 m a pixel
-  if (state.airport && !narrow()) {
-    // the card covers the right of the screen: aim east of the airport so it lands in the middle of what's clear
-    const shift = (countryPadding()[1] - viewPadding().right) / 2;
-    target[0] += (shift * mpp) / (111_320 * Math.cos((target[1] * Math.PI) / 180));
+const lockButton = $('view-lock');
+
+/** The lock's look and tooltip, which say what zooming will do in the current map type. */
+function renderLock() {
+  lockButton.setAttribute('aria-pressed', String(state.lock));
+  if (state.lock) {
+    lockButton.title = `Kept on the ${is3d() ? 'globe (3D)' : 'flat map (2D)'}: zooming won't switch map type. Click to unlock.`;
   }
+  else if (!is3d()) {
+    lockButton.title = 'Zooming in far enough switches to the globe. Click to keep the flat map.';
+  }
+  else {
+    lockButton.title = handedOver
+      ? 'Zooming out returns to the flat map. Click to keep the globe.'
+      : "Click to lock the map type: the flat map then won't switch to the globe when zoomed in.";
+  }
+}
+
+lockButton.addEventListener('click', () => {
+  state.lock = !state.lock;
+  handedOver = false; // kept on purpose: even unlocked later, this globe doesn't go back by itself
+  renderLock();
+  writeState(state);
+});
+renderLock();
+
+function handOverToGlobe() {
+  // the globe carries on from exactly what the flat map showed: the same place in the middle at the same scale
+  // (setMode does that). It used to fly on in to street level, which was jarring (the user's call, 2026-12-01).
   setMode('3d').then(() => {
     // only now: while the globe is still appearing it reports its starting view, which would send it straight back
     handedOver = true;
-    globe.flyTo(target, mpp);
+    renderLock();
   });
 }
 
@@ -1950,7 +2051,10 @@ function setMode(mode) {
   const to3d = mode === '3d';
   const globeView = globe.view();
   if (!to3d && is3d() && globeView) {
-    const { center, resolution } = flatViewFor(globeView);
+    // from closer in than the flat map goes, stop at its deepest zoom: past HANDOVER_ZOOM it would hand
+    // straight back to the globe
+    const metresPerPixel = Math.max(globeView.metresPerPixel, view.getResolutionForZoom(FLAT_MAX_ZOOM));
+    const { center, resolution } = flatViewFor({ ...globeView, metresPerPixel });
     view.setResolution(resolution);
     view.setCenter(center);
   }
@@ -1968,6 +2072,7 @@ function setMode(mode) {
   for (const b of document.querySelectorAll('[data-view]')) {
     b.setAttribute('aria-pressed', String(b.dataset.view === (to3d ? '3d' : '2d')));
   }
+  renderLock();
   tooltip.hidden = true;
   hidePopup();
   updateAttribution();

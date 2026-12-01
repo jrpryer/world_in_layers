@@ -100,6 +100,11 @@ function detailLayers(t) {
   ];
 }
 
+/** The place-name labels, biggest first; a click on one opens that city or town (see hitAt). */
+const PLACE_LABELS = ['detail-place-city', 'detail-place-town', 'detail-place-village'];
+/** Airport names, shown while the Airports layer is on; a click opens the airport's card. */
+const AIRPORT_LABEL = 'detail-airport-label';
+
 /** Labels: place names from the switch on, then runway ends and gate numbers close in. Drawn on top. */
 function detailLabels(t) {
   const halo = { 'text-color': t.ink, 'text-halo-color': t.surface, 'text-halo-width': 1.5 };
@@ -112,9 +117,9 @@ function detailLabels(t) {
     paint: { ...halo, 'text-opacity': OSM_FADE },
   });
   return [
-    place('detail-place-village', ['village', 'suburb'], 11.5, 11),
-    place('detail-place-town', ['town'], 8, 12),
-    place('detail-place-city', ['city'], BASE_ZOOM - 0.5, ['interpolate', ['linear'], ['zoom'], 6, 12, 12, 16], 'Noto Sans Bold'),
+    place(PLACE_LABELS[2], ['village', 'suburb'], 11.5, 11),
+    place(PLACE_LABELS[1], ['town'], 8, 12),
+    place(PLACE_LABELS[0], ['city'], BASE_ZOOM - 0.5, ['interpolate', ['linear'], ['zoom'], 6, 12, 12, 16], 'Noto Sans Bold'),
     { id: 'detail-runway-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: 12,
       filter: ['all', ['==', ['get', 'class'], 'runway'], ['has', 'ref']],
       layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'symbol-placement': 'line', 'text-max-angle': 30 },
@@ -123,7 +128,7 @@ function detailLabels(t) {
       filter: ['all', ['==', ['get', 'class'], 'gate'], ['has', 'ref']],
       layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
       paint: { ...halo, 'text-color': t.travel } },
-    { id: 'detail-airport-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aerodrome_label', minzoom: DETAIL_ZOOM, maxzoom: 14,
+    { id: AIRPORT_LABEL, type: 'symbol', source: 'openfreemap', 'source-layer': 'aerodrome_label', minzoom: DETAIL_ZOOM, maxzoom: 14,
       layout: { 'text-field': name, 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2] },
       paint: halo },
   ];
@@ -134,6 +139,8 @@ const HOVERED = ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]; 
 /** The hover outline (Natural Earth shapes): full at world scale, a faint hint once OpenStreetMap's borders are in. */
 const HOVER_HINT = ['interpolate', ['linear'], ['zoom'], BASE_ZOOM, HOVERED, BASE_ZOOM + 2, ['*', 0.3, HOVERED]];
 const KIND_ORDER = ['AREAS', 'LINES', 'POINTS']; // drawn bottom to top, as on the flat map
+/** Close in, only these can be hovered or clicked: the ground there isn't "the country" any more. */
+const PICKABLE_CLOSE_IN = ['plane', 'feature', 'town', 'airport'];
 
 const absolute = (path) => new URL(path, window.location.href).href;
 
@@ -243,7 +250,7 @@ function markerImage(shape, t) {
 
 export function createGlobe({
   container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getRoute, getPlanes, getBase, getPadding, getHistory, getSelectedPast,
-  markerScale, onHover, onLeave, onClick, onMove, onViewChange,
+  markerScale, onHover, onLeave, onClick, onMove, onViewChange, airportCode,
 }) {
   let maplibregl = null;
   let map = null;
@@ -318,7 +325,10 @@ export function createGlobe({
         openfreemap: { type: 'vector', tiles: [TILES], minzoom: 0, maxzoom: 14 },
         // promoteId: hover outlines use per-feature state, which (unlike changing a filter) doesn't make
         // MapLibre cut the whole file into tiles again on every mouse move
-        countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0.3, promoteId: 'code' },
+        // tolerance 0: simplifying Antarctica (its outline runs round the South Pole along 89.999°S) made the
+        // shape cross itself in the polar tiles, and wedges of the continent went missing. Unsimplified is ~2.5x
+        // the triangles (~130k for the whole globe) and ~85 ms more to cut into tiles: nothing for a GPU.
+        countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0, promoteId: 'code' },
         borders: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
         history: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
         // the past year's states as shapes, to hover, click and outline them (promoteId: hover by feature state)
@@ -872,6 +882,10 @@ export function createGlobe({
         return { type: 'feature', layerId: dataLayerIdOf(f), properties: f.properties, lonLat: f.geometry.coordinates };
       }
     }
+    const label = labelAt(point);
+    if (label) {
+      return label;
+    }
     const lonLat = map.unproject(point).toArray();
     for (const [ids, box] of [[layerIdsOf('LINES'), near], [layerIdsOf('AREAS').filter((id) => id.endsWith(':fill')), point]]) {
       if (ids.length) {
@@ -901,6 +915,41 @@ export function createGlobe({
     // open sea, if the point is on the globe at all (not in the space around it)
     const back = map.project(lonLat);
     return Math.hypot(back.x - point.x, back.y - point.y) < 1 ? { type: 'sea', properties: {}, lonLat } : null;
+  }
+
+  /**
+   * A city, town or airport name under the point, once the close-up map has taken over (BASE_ZOOM) and while
+   * states and provinces are off (with them on, a click picks the state, as everywhere else). Airports count
+   * only when the app has a card for them (OurAirports' scheduled-service list, not every airstrip OSM names).
+   */
+  function labelAt(point) {
+    if (map.getZoom() < BASE_ZOOM || getBase().subdivisions) {
+      return null;
+    }
+    const box = [[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]];
+    const layers = [AIRPORT_LABEL, ...PLACE_LABELS].filter((id) => map.getLayer(id));
+    for (const f of map.queryRenderedFeatures(box, { layers })) {
+      const p = f.properties;
+      const name = p['name:en'] || p.name;
+      if (!name) {
+        continue;
+      }
+      if (f.layer.id === AIRPORT_LABEL) {
+        const code = airportCode?.(p.icao, p.iata);
+        if (code) {
+          return { type: 'airport', properties: { name, code, iata: p.iata, icao: p.icao }, lonLat: f.geometry.coordinates };
+        }
+        continue;
+      }
+      // the country it's in, from the shapes the globe draws (a town needs its country for the card)
+      const country = map.queryRenderedFeatures(map.project(f.geometry.coordinates), { layers: ['country-fill'] })[0];
+      return {
+        type: 'town',
+        properties: { name, localName: p.name, kind: p.class, code: country?.properties.code, iso: country?.properties.iso },
+        lonLat: f.geometry.coordinates,
+      };
+    }
+    return null;
   }
 
   /** Moves the hover outline: per-feature state, so nothing has to be re-cut or re-filtered. */
@@ -943,7 +992,7 @@ export function createGlobe({
       return;
     }
     let hit = hitAt(event.point);
-    if (map.getZoom() >= DETAIL_ZOOM && !['plane', 'feature'].includes(hit?.type)) {
+    if (map.getZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
       hit = null; // close in, the ground isn't the country: no outline or tooltip (clicks ignore it too)
     }
     map.getCanvas().style.cursor = hit && hit.type !== 'sea' ? 'pointer' : '';
@@ -980,7 +1029,7 @@ export function createGlobe({
     map.on('click', (event) => {
       clearTimeout(clickTimer);
       const hit = hitAt(event.point);
-      if (map.getZoom() >= DETAIL_ZOOM && !['plane', 'feature'].includes(hit?.type)) {
+      if (map.getZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
         return; // close in, a click on the ground isn't a request for the whole country (or to close the card)
       }
       const { clientX, clientY } = event.originalEvent;

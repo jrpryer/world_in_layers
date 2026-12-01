@@ -678,3 +678,28 @@ The user found D22's bold "Local time in Paris 09:02 AM standard time" line too 
   Countries across several zones show none.
 - **What it is** goes on hover: "Local time in Paris (standard time; daylight saving isn't applied)".
 - **Time zone lines** are unchanged.
+
+### D26. Clickable place names, the hand-over, a lock (2026-12-01)
+
+- **Place names on the globe are clickable** from `BASE_ZOOM` (6), where they appear.
+  - A city, town or village opens its card as if searched for, without moving the map.
+  - It uses the gazetteer's entry (flag, Wikidata) when a city of the same name is within 40 km, and
+    otherwise the map's own name in the country under it.
+  - An airport name (Airports layer on) opens the airport's card, but only for airports in OurAirports'
+    scheduled-service list; other airstrips aren't clickable.
+  - With states and provinces on (switched or held), names aren't clickable: a click picks the state.
+- **Antarctica on the globe:** the country shapes are no longer simplified (`tolerance: 0`).
+  - Simplifying Antarctica, whose outline runs round the pole along 89.999°S, made it cross itself in
+    the polar tiles, and wedges of the continent went missing.
+  - Unsimplified is about 2.5 times the triangles (about 130k for the whole globe) and about 85 ms more
+    to cut into tiles.
+- **2D → 3D keeps the scale:** the globe carries on from exactly what the flat map showed. It no longer
+  flies on in to street level.
+  - The flat map's `maxZoom` is 9, not 8. OpenLayers counts whole zoom steps from the minimum zoom, and
+    `fitWorld`'s minimum is fractional, so the real limit fell short. It was 7.77 with 8, and in some
+    window sizes under the hand-over at 7.25, so the hand-over never came.
+- **3D → 2D with the switch** lands at zoom 7 at most, just short of the hand-over, so it doesn't bounce
+  straight back to the globe.
+- **A lock under the 2D / 3D switch** (`lock=1` in the link) turns both automatic hand-overs off.
+  - The map type then changes only with the switch, and the lock stays on.
+  - The lock also shows on phones, where pinching causes hand-overs too.

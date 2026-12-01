@@ -32,6 +32,14 @@
       <button type="button" data-view="2d" aria-pressed="true" title="Flat map (Equal Earth)">2D</button>
       <button type="button" data-view="3d" aria-pressed="false" title="Globe">3D</button>
     </div>
+    <!-- locks the map type: no automatic hand-over between 2D and 3D when zooming (title set by main.js) -->
+    <button type="button" id="view-lock" class="icon-button view-lock" aria-pressed="false" aria-label="Lock the map type">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="5" y="11" width="14" height="10" rx="2"/>
+        <path class="shackle-closed" d="M8 11V8a4 4 0 0 1 8 0v3"/>
+        <path class="shackle-open" d="M8 11V8a4 4 0 0 1 7.7-1.5"/>
+      </svg>
+    </button>
     <button type="button" id="zoom-in" class="icon-button" aria-label="Zoom in" title="Zoom in">+</button>
     <button type="button" id="zoom-out" class="icon-button" aria-label="Zoom out" title="Zoom out">−</button>
   </div>

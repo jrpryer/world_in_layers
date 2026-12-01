@@ -158,6 +158,11 @@ h1, h2, h3 { margin: 0; }
 .view-switch button + button { border-top: 1px solid var(--hairline); }
 .view-switch button[aria-pressed="true"] { background: var(--control); color: var(--ink); }
 .view-controls .icon-button { width: 34px; height: 30px; font-size: 16px; }
+/* the lock under the 2D / 3D switch: open shackle while zooming may switch, closed and highlighted once kept */
+.view-lock { color: var(--muted); }
+.view-lock svg { display: block; width: 15px; height: 15px; margin: auto; }
+.view-lock[aria-pressed="true"] { color: var(--accent); background: var(--control); }
+.view-lock[aria-pressed="true"] .shackle-open, .view-lock[aria-pressed="false"] .shackle-closed { display: none; }
 .popup.popup-3d { position: fixed; transform: translate(-50%, calc(-100% - 14px)); z-index: 26; }
 .map:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
@@ -470,7 +475,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   .timeline-ticks .tick-1925, .timeline-ticks .tick-1975 { display: none; }
   .ol-zoom { display: none; }
   .view-controls { right: 12px; bottom: 100px; }
-  .view-controls .icon-button { display: none; } /* pinch to zoom on phones */
+  .view-controls .icon-button:not(.view-lock) { display: none; } /* pinch to zoom on phones; the lock stays */
   .timeline-foot { flex-direction: column; gap: 0; }
   .attribution { text-align: left; }
 }

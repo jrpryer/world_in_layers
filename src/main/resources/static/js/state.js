@@ -9,6 +9,7 @@
  *   ?at=1960&past=365   (the Soviet Union as it was on 1 January 1960)
  *   ?layers=airports&airport=JFK   (an airport's card)
  *   ?flight=AA100   (a flight's card and route; the Flights tool)
+ *   ?mode=3d&lock=1   (the globe, kept: zooming never switches between the flat map and the globe by itself)
  */
 // the map opens with no data layers on: the visitor picks what to see (2026-12-01)
 const DEFAULT_LAYERS = [];
@@ -40,6 +41,8 @@ export function readState(search = window.location.search) {
   return {
     theme: theme === 'light' || theme === 'dark' ? theme : null, // null = follow the operating system
     mode: params.get('mode') === '3d' ? '3d' : null, // null = the flat (2D) map
+    // the map type is locked: no automatic hand-over between the flat map and the globe when zooming
+    lock: params.get('lock') === '1',
     layers: new Set(list('layers', DEFAULT_LAYERS)),
     base: new Set(list('base', DEFAULT_BASE).filter((b) => b !== 'grid')), // older links still say "grid"
     at: at && /^\d{4}(-\d{2})?$/.test(at) ? at : null,
@@ -84,6 +87,9 @@ export function writeState(state) {
     }
     if (state.mode) {
       params.set('mode', state.mode);
+    }
+    if (state.lock) {
+      params.set('lock', '1');
     }
     for (const [layer, values] of Object.entries(state.options)) {
       if (state.layers.has(layer)) {
