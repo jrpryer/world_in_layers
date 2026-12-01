@@ -4,10 +4,14 @@ The whole app is one Java program (a Spring Boot jar, with every map file inside
 database with PostGIS. On the server it looks like this:
 
 ```
-visitors ──HTTPS──▶ Caddy (:443, certificates automatic) ──▶ the app (127.0.0.1:8080) ──▶ PostgreSQL (localhost)
-                                                                │
-                                                                └── fetches news, quakes, weather, flights... (HTTPS out)
+visitors ──HTTPS──▶ Cloudflare ◀── tunnel ── cloudflared ──▶ the app (127.0.0.1:8080) ──▶ PostgreSQL (localhost)
+                                (outbound)                     │
+                                                               └── fetches news, quakes, weather, map tiles... (HTTPS out)
 ```
+
+A Cloudflare Tunnel publishes the site: `cloudflared` on the server connects *out* to Cloudflare, which serves
+your domain over HTTPS. Nothing on the server listens to the internet: no web ports to open, no certificates
+to manage.
 
 Everything server-side lives in [`deploy/`](deploy/):
 
@@ -20,7 +24,7 @@ Everything server-side lives in [`deploy/`](deploy/):
 | `env.example` | The app's settings (database login, port) |
 | `deploy.sh` | Pull, build, install, restart, check, and roll back if it fails |
 | `world-in-layers-backup.service` / `.timer` | Nightly database backup, the last 14 kept |
-| `Caddyfile.example` | HTTPS in front of the app |
+| `cloudflared.yml.example` | The tunnel's settings, if you'd rather keep them in a file than in the dashboard |
 
 The tables aren't in these scripts: the app creates and upgrades them itself on start-up (Flyway,
 `src/main/resources/db/migration`), so a new version that changes the schema needs no manual step.
@@ -29,7 +33,7 @@ The tables aren't in these scripts: the app creates and upgrades them itself on 
 
 - An Arch Linux server with about **1 GB of free memory** and outbound internet access (the app collects
   news and live data itself).
-- A **domain name** whose DNS points at the server, for HTTPS.
+- A **domain on Cloudflare** (its DNS managed by Cloudflare; the free plan is fine).
 - SSH access with `sudo`.
 
 ## One-time setup
@@ -39,7 +43,7 @@ Run these on the server.
 ### 1. Install the packages
 
 ```bash
-sudo pacman -Syu --needed jdk21-openjdk postgresql postgis git caddy
+sudo pacman -Syu --needed jdk21-openjdk postgresql postgis git cloudflared
 ```
 
 ### 2. Start PostgreSQL
@@ -92,23 +96,31 @@ sudo systemctl enable world-in-layers
 in `/opt/world-in-layers/app.jar`, starts the service and waits for it to report healthy. On its first
 start the app creates its tables, and within a minute it begins collecting news.
 
-### 7. HTTPS
+### 7. Publish it with a Cloudflare Tunnel
 
-```bash
-sudo cp deploy/Caddyfile.example /etc/caddy/Caddyfile
-sudo nano /etc/caddy/Caddyfile            # replace map.example.com with your domain
-sudo systemctl enable --now caddy
-```
+1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels** and **create a tunnel** (type
+   *Cloudflared*), named e.g. `world-in-layers`. Cloudflare shows an install command with a token.
+2. On the server, install the tunnel as a service with that token (it starts now and at every boot):
 
-Caddy fetches the certificate itself; the site is up at `https://your-domain` within a minute.
+   ```bash
+   sudo cloudflared service install <TOKEN>
+   ```
+
+3. Back in the dashboard, on the tunnel's **public hostname** (published application) tab, add your
+   hostname, e.g. `map.example.com`, with service type **HTTP** and URL **`localhost:8080`**.
+
+The site is up at `https://map.example.com` within a minute. Cloudflare creates the DNS record and handles
+the certificate.
+
+(Prefer the tunnel's settings in a file? See `deploy/cloudflared.yml.example`.)
 
 ### 8. Firewall
 
-Only SSH and the web ports need to be open. With `ufw`:
+With the tunnel, nothing needs to come in except SSH. With `ufw`:
 
 ```bash
 sudo pacman -S --needed ufw
-sudo ufw allow ssh && sudo ufw allow http && sudo ufw allow https
+sudo ufw allow ssh
 sudo ufw enable && sudo systemctl enable --now ufw
 ```
 
@@ -205,7 +217,7 @@ password in `config/application.properties`.) The public site picks up every cha
 | Is it running? | `systemctl status world-in-layers` |
 | Its log, live | `journalctl -u world-in-layers -f` |
 | Its health | `curl -s http://127.0.0.1:8080/actuator/health` |
-| Caddy and certificates | `journalctl -u caddy -n 50` |
+| The tunnel | `journalctl -u cloudflared -n 50`, and its status (Healthy) in the Cloudflare dashboard |
 | The database | `deploy/sql/03-check-database.sql` (above) |
 
 - **"password authentication failed"**: the password in `/etc/world-in-layers/env` doesn't match the role's.
@@ -215,6 +227,8 @@ password in `config/application.properties`.) The public site picks up every cha
 - **After a `pacman -Syu` with a new PostgreSQL major version**, the server won't start until the data is
   upgraded with `pg_upgrade` (see the Arch wiki's PostgreSQL page). To upgrade on your own schedule, add
   `IgnorePkg = postgresql postgresql-libs postgis` to `/etc/pacman.conf` and lift it when you're ready.
+- **Cloudflare shows "Bad gateway" (502)**: the tunnel works but the app isn't answering on `localhost:8080`;
+  check `systemctl status world-in-layers` and the health URL above.
 - **Some layers say "Couldn't load"**: an outside source is down or slow; the app keeps the last good copy
   and tries again on its own. The log names the source.
 
@@ -222,10 +236,16 @@ password in `config/application.properties`.) The public site picks up every cha
 
 - **Non-commercial use only.** Two data sources require it: the historical borders (CShapes 2.0, CC BY-NC-SA)
   and the volcano data (Smithsonian GVP). The site credits every source on the map.
-- **No API keys or accounts** are needed: every outside source the app uses is free and open.
+- **No API keys** are needed: every outside source the app uses is free and open. The only account is
+  Cloudflare's, for the tunnel.
+- **Cloudflare settings:** leave **Rocket Loader** off (it rewrites scripts and can break the map's
+  JavaScript modules). Caching needs nothing: the app tells Cloudflare and browsers to check its scripts on
+  every load, so an update shows at once.
 - **Map tiles** for the globe's close-up (OpenStreetMap, via OpenFreeMap) are fetched by the server and cached
   in memory (64 MB), so visitors' browsers only ever talk to your site.
 - **Memory:** the service caps the Java heap at 768 MB (`-Xmx768m` in the service file); raise it there if
   the log shows out-of-memory errors.
 - **Port:** the app listens on `127.0.0.1:8080`. To change it, set `PORT` in `/etc/world-in-layers/env` and the
-  address in the Caddyfile.
+  tunnel's service URL.
+- **Admin pages** never reach the tunnel: the public app doesn't include them (they only exist in the local
+  `admin` profile).

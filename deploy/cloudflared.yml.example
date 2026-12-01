@@ -1,0 +1,21 @@
+# The Cloudflare Tunnel's settings in a file, instead of in the dashboard (DEPLOY.md, step 7, uses the
+# dashboard; this is the alternative). One-time, on the server:
+#
+#   cloudflared tunnel login                                   # opens a link to pick your domain
+#   cloudflared tunnel create world-in-layers                  # prints the tunnel's id and writes its key
+#   cloudflared tunnel route dns world-in-layers map.example.com
+#   sudo install -d -m 755 /etc/cloudflared
+#   sudo install -m 600 ~/.cloudflared/<TUNNEL-ID>.json /etc/cloudflared/
+#   sudo install -m 644 deploy/cloudflared.yml.example /etc/cloudflared/config.yml
+#   sudo nano /etc/cloudflared/config.yml                      # fill in the id and your hostname
+#   sudo cloudflared service install                           # runs it as a service, now and at boot
+
+tunnel: <TUNNEL-ID>
+credentials-file: /etc/cloudflared/<TUNNEL-ID>.json
+
+ingress:
+  # the site: everything under your hostname goes to the app on this machine
+  - hostname: map.example.com
+    service: http://localhost:8080
+  # anything else that reaches the tunnel gets a plain 404
+  - service: http_status:404
