@@ -14,16 +14,18 @@ Type=simple
 User=world-in-layers
 Group=world-in-layers
 WorkingDirectory=/opt/world-in-layers
-# DATABASE_URL, DATABASE_USER, DATABASE_PASSWORD, PORT, SERVER_ADDRESS (see deploy/env.example)
+# DATABASE_URL, DATABASE_USER, DATABASE_PASSWORD, PORT, SERVER_ADDRESS, DIVISIONS_TILES (see deploy/env.example)
 EnvironmentFile=/etc/world-in-layers/env
-# The map's data lives in the jar and in memory; 768 MB of heap is plenty.
+# The map's data lives in the jar and in memory, plus the globe's shape tiles, read from disk a tile at a
+# time (DEPLOY.md, step 7); 768 MB of heap is plenty.
 ExecStart=/usr/lib/jvm/java-21-openjdk/bin/java -Xmx768m -XX:+ExitOnOutOfMemoryError -jar /opt/world-in-layers/app.jar
 # Spring Boot exits 143 on SIGTERM; that's a clean stop
 SuccessExitStatus=143
 Restart=on-failure
 RestartSec=5
 
-# Hardening: it only needs to read its jar, talk to PostgreSQL and the internet, and write to /tmp.
+# Hardening: it only needs to read its jar and /var/lib/world-in-layers, talk to PostgreSQL and the internet,
+# and write to /tmp.
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

@@ -6,12 +6,14 @@
 #   cd ~/world_in_layers && ./deploy/deploy.sh
 #
 # The database schema updates itself on start (Flyway). If the new version doesn't come up, the previous
-# jar is put back.
+# jar is put back. The globe's shape tiles aren't part of the build: it only warns when they're missing
+# (DEPLOY.md, step 7).
 set -euo pipefail
 
 APP_DIR=/opt/world-in-layers
 SERVICE=world-in-layers
 HEALTH_URL=http://127.0.0.1:${PORT:-8080}/actuator/health
+TILES_URL=http://127.0.0.1:${PORT:-8080}/tiles/divisions.json
 
 cd "$(dirname "$0")/.."
 
@@ -35,6 +37,10 @@ sudo systemctl restart "$SERVICE"
 for _ in $(seq 1 60); do
   if curl -fsS "$HEALTH_URL" 2>/dev/null | grep -q '"UP"'; then
     echo "==> Up: $(git log -1 --format='%h %s')"
+    if ! curl -fsS -o /dev/null "$TILES_URL" 2>/dev/null; then
+      echo "!! The globe's countries and regions (divisions.pmtiles) aren't there, so it uses simpler shapes."
+      echo "   Build and install them as in DEPLOY.md, step 7 (DIVISIONS_TILES in /etc/world-in-layers/env)."
+    fi
     exit 0
   fi
   sleep 2

@@ -77,12 +77,12 @@ Only headlines, summaries, links and dates are stored, never full articles.
 
 - **2D and 3D:**
   - **2D** is the flat Equal Earth map (EPSG:8857, endorsed by the UN General Assembly in 2026), drawn with [OpenLayers](https://openlayers.org/) and [proj4js](https://proj4js.org/).
-  - **3D** is a globe drawn with [D3](https://d3js.org/): drag to spin it, scroll or pinch to zoom.
+  - **3D** is a globe drawn with [MapLibre GL JS](https://maplibre.org/): drag to spin it, scroll or pinch to zoom. Close in, it shows an OpenStreetMap street map (via OpenFreeMap), and the countries and regions come from Overture Maps tiles (see [`tools/divisions/`](tools/divisions/README.md)).
   - The **2D / 3D** switch sits above the zoom buttons. Both views show the same layers, tooltips, selection and search.
   - All libraries are served from Maven WebJars: no Node build, no CDN.
-- **Base map:** Natural Earth country shapes. The 1:110m set is used for the world view, and the 1:50m set loads in the background for zoomed-in views. Toggles:
+- **Base map:** on the flat map, Natural Earth country shapes (the 1:110m set for the world view; the 1:50m set loads in the background for zoomed-in views). Toggles:
   - country borders
-  - **states, provinces & regions** (about 4,400 subdivisions worldwide, loaded the first time it's switched on). Hovering one names it with its region and country, e.g. "Highland · Unitary district · Scotland · United Kingdom", and clicking one opens its country with the state named.
+  - **states, provinces & regions** (about 3,900 subdivisions worldwide from Overture Maps, loaded the first time it's switched on). Hovering one names it with its region and country, e.g. "Highland · Unitary district · Scotland · United Kingdom", and clicking one opens its country with the state named.
   - the latitude/longitude grid
 - **Search:** "Find a country, state, city, or geographic feature" covers about 18,000 names: countries, states and provinces, regions such as Scotland or the Canary Islands, about 7,300 cities, and mountain ranges, deserts, seas, lakes, rivers and peaks. It loads the first time it's used.
   - A state or region is shaded and opens its country.
@@ -111,13 +111,14 @@ Only headlines, summaries, links and dates are stored, never full articles.
 | `src/main/java/.../visibility/` | What the admin has hidden, applied to every public response |
 | `src/main/resources/admin-static/` | Admin pages (served only in admin mode) |
 | `src/main/resources/static/` | The map page: `index.html`, `css/map.css`, `js/*.js` (one module per concern) |
-| `src/main/resources/static/data/` | Natural Earth country and subdivision shapes, and the search index (`places.json`), **generated** |
+| `src/main/resources/static/data/` | Natural Earth country shapes, Overture subdivision shapes, and the search index (`places.json`), **generated** |
 | `src/main/resources/data/` | CLDR language and currency data, **generated** |
 | `src/main/resources/db/migration/` | Database schema, applied by Flyway (`V1__story.sql`, …) |
 | `config/application.properties.example` | Template for local settings such as the database password |
 | `src/main/resources/keywords/` | Hand-written classifier keyword lists |
 | `src/main/resources/reference/` | Country and leader lists, **generated** from Wikidata |
-| `scripts/PrepareMapData.java` | Regenerates the borders, subdivisions, search index, language and currency data from pinned releases |
+| `scripts/PrepareMapData.java` | Regenerates the borders, search index, language and currency data from pinned releases |
+| `tools/divisions/` | Builds the globe's country and region tiles and the flat map's subdivisions from Overture Maps (not part of the app's build) |
 | `scripts/RefreshReferenceLists.java` | Regenerates the country and leader lists from Wikidata |
 
 Both scripts need only a JDK. Run them from the repository root with `java scripts/<Name>.java`, then review the git diff before committing the regenerated files.
@@ -172,7 +173,9 @@ Errors come back as RFC 9457 problem details. The `detail` field says what went 
 
 | Data | Source | License |
 |---|---|---|
-| Country and subdivision shapes; cities and geographic features for search | [Natural Earth](https://www.naturalearthdata.com/) v5.1.2 | Public domain |
+| Country shapes (flat map); cities and geographic features for search | [Natural Earth](https://www.naturalearthdata.com/) v5.1.2 | Public domain |
+| Country and region shapes on the globe; states, provinces & regions | [Overture Maps](https://overturemaps.org/) divisions (from [OpenStreetMap](https://www.openstreetmap.org/copyright)) | ODbL |
+| The globe's close-up street map | [OpenStreetMap](https://www.openstreetmap.org/copyright) contributors, served by [OpenFreeMap](https://openfreemap.org/) | ODbL |
 | Languages | [Unicode CLDR](https://cldr.unicode.org/) release 49 | Unicode License v3 |
 | Earthquakes | [USGS earthquake catalogue](https://earthquake.usgs.gov/fdsnws/event/1/) (fetched live, cached) | Public domain (US government) |
 | Countries, capitals, leaders, FIPS codes | [Wikidata](https://www.wikidata.org/) | CC0 |

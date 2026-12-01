@@ -166,7 +166,12 @@ cd ~/world_in_layers && ./deploy/deploy.sh
 
 It pulls, builds, swaps the jar, restarts and waits for the health check. If the new version doesn't come up
 within two minutes it prints the log and puts the previous jar back. Schema changes are applied on start by
-the app itself.
+the app itself. It also warns if the globe's shape tiles (step 7) aren't there.
+
+The shape tiles aren't part of the build, so updating the code leaves them as they are. To refresh them from a
+newer Overture release, follow [`tools/divisions/README.md`](tools/divisions/README.md) on your development
+machine (it also regenerates the flat map's subdivisions and the search index; commit those), then copy the
+new `divisions.pmtiles` over the old one as in step 7. The app picks it up within ten seconds.
 
 ## The database
 
