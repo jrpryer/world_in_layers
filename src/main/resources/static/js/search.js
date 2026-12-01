@@ -6,7 +6,21 @@
  * Ranking: how well the name matches (exact, starts with, a word starts with, contains), then what it is
  * (countries, then capitals and regions, big cities, states, other cities by population, then physical features).
  */
-import { fold, loadPlaces } from './places.js';
+import { fold, loadPlaces, loadAirports } from './places.js';
+
+const AIRPORT_KIND = { L: 'large airport', M: 'airport', S: 'small airport' };
+
+/**
+ * Airports as search entries: found by name, or first of all by their IATA (JFK) or ICAO (KJFK) code.
+ * They rank after capitals, regions and big cities, so "Dallas" is the city and "DFW" the airport.
+ */
+function airportPlaces(airports) {
+  return airports.map((a) => ({
+    name: `${a.name} (${a.iata})`, kind: AIRPORT_KIND[a.size], parent: a.city || '', airport: a.icao,
+    lon: a.lon, lat: a.lat, iso: a.iso,
+    folded: fold(a.name), codes: [a.iata.toLowerCase(), a.icao.toLowerCase()], order: 3.5, population: { L: 3, M: 2, S: 1 }[a.size],
+  }));
+}
 
 const MAX_RESULTS = 8;
 
@@ -29,7 +43,10 @@ export function createSearch({ input, list, onPick }) {
   let active = -1;
 
   async function load() {
-    places = (await loadPlaces()).all;
+    if (!places) {
+      const [gazetteer, airports] = await Promise.all([loadPlaces(), loadAirports().catch(() => [])]);
+      places = [...gazetteer.all, ...airportPlaces(airports)];
+    }
   }
 
   function search(text) {
@@ -37,9 +54,15 @@ export function createSearch({ input, list, onPick }) {
     if (!query || !places) {
       return [];
     }
+    // a flight number ("AA100", "ba 117", "AAL100") comes first, as a flight to look up
+    const number = text.replace(/[\s-]/g, '').toUpperCase();
+    // an airline code (2-3 characters, at least one a letter: "AA", "B6", "AAL"), then 1-4 digits and maybe a letter
+    const flight = /^(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}$/.test(number)
+      ? [{ name: `Flight ${number}`, kind: 'look up its route and position', parent: '', flight: number }]
+      : [];
     const scored = [];
     for (const place of places) {
-      const quality = matchQuality(place.folded, query);
+      const quality = place.codes?.includes(query) ? 0 : matchQuality(place.folded, query);
       if (quality >= 0) {
         scored.push({ place, quality });
       }
@@ -57,11 +80,11 @@ export function createSearch({ input, list, onPick }) {
         seen.add(key);
         unique.push(place);
       }
-      if (unique.length === MAX_RESULTS) {
+      if (unique.length === MAX_RESULTS - flight.length) {
         break;
       }
     }
-    return unique;
+    return [...flight, ...unique];
   }
 
   function render() {

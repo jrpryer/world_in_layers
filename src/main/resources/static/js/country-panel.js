@@ -26,10 +26,14 @@ function roleText(roles) {
   return state ? 'Head of state' : 'Head of government';
 }
 
-/** Rows are [label, value, url?]. A linked row (e.g. a news headline) stacks the link over its value. */
+/**
+ * Rows are [label, value, url?, filter?]. A linked row (e.g. a news headline) stacks the link over its value.
+ * A filter row (a currency or language) is a button that shows that choice on its layer: filter is
+ * { title, onClick, shown }, shown when the map already shows it.
+ */
 function table(rows) {
   const t = el('table');
-  for (const [label, value, url] of rows) {
+  for (const [label, value, url, filter] of rows) {
     const tr = t.insertRow();
     if (url) {
       const cell = tr.insertCell();
@@ -39,6 +43,16 @@ function table(rows) {
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       cell.append(a, el('div', 'row-meta', value));
+    }
+    else if (filter) {
+      const cell = tr.insertCell();
+      cell.append(pickButton(filter.title, filter.onClick, el('span', 'filter-label', label)));
+      if (filter.shown) {
+        const tag = el('span', 'on-map', 'Shown');
+        tag.title = 'The map shows this now';
+        cell.append(tag);
+      }
+      tr.insertCell().textContent = value;
     }
     else {
       tr.insertCell().textContent = label;
@@ -97,8 +111,9 @@ function sectionHead(section, title, on) {
 }
 
 /**
- * "Time zone UTC+01:00 · 14:32 standard time", or for a country across several, "Time zones UTC−10:00 to
- * UTC−05:00 · 6 zones". Highlighted while the Time zones switch is on, like a layer's section.
+ * "Time zone UTC+01:00", or for a country across several, "Time zones UTC−10:00 to UTC−05:00 · 6 zones".
+ * Highlighted while the Time zones switch is on, like a layer's section. The time there goes on its own bold
+ * line below (localTimeLine).
  */
 function zoneLine(zone, label = zone.count > 1 ? 'Time zones' : 'Time zone') {
   const line = el('p', 'country-capital country-tz');
@@ -110,8 +125,40 @@ function zoneLine(zone, label = zone.count > 1 ? 'Time zones' : 'Time zone') {
   return line;
 }
 
+/**
+ * "Local time 09:32 standard time", the clock set large and bold so it stands out: it's one of the most
+ * useful things on the card. Only for a place in a single zone (a city, an airport, a one-zone country).
+ */
+function localTimeLine(zone, label = 'Local time') {
+  const line = el('p', 'local-time');
+  line.append(el('span', 'capital-label', label), el('strong', 'local-clock', zone.clock), el('span', 'local-note', 'standard time'));
+  line.title = "Standard time from the time zone's offset; daylight saving isn't applied";
+  return line;
+}
+
 /** The layer whose section is always listed last: the news, so the card reads static facts first. */
 const NEWS_LAYER = 'news-impact';
+/** The layer whose "Travel info" section follows the news. */
+const TRAVEL_LAYER = 'travel-advisories';
+/** The layer whose card rows (a country's airports) each open an airport's card. */
+const AIRPORTS_LAYER = 'airports';
+
+/** "12,079 ft (3,682 m)" */
+function feetAndMetres(ft) {
+  return `${ft.toLocaleString()} ft (${Math.round(ft * 0.3048).toLocaleString()} m)`;
+}
+
+/** "06:51 UTC · 25 min ago" for an ISO time. */
+function reportedAt(iso) {
+  const at = new Date(iso);
+  if (Number.isNaN(at.getTime())) {
+    return '';
+  }
+  const minutes = Math.round((Date.now() - at.getTime()) / 60000);
+  const utc = at.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+  const ago = minutes < 1 ? 'just now' : minutes < 120 ? `${minutes} min ago` : `${Math.round(minutes / 60)} h ago`;
+  return `${utc} UTC · ${ago}`;
+}
 
 /**
  * Sections in reading order: the layers switched on (in the layer panel's order), then the others, and the
@@ -122,14 +169,37 @@ function ordered(sections, activeLayers) {
     if (s.layerId === NEWS_LAYER) {
       return 1e6;
     }
+    if (s.layerId === TRAVEL_LAYER) {
+      return 1e6 + 1; // "Travel info" comes after the news
+    }
     const i = activeLayers.indexOf(s.layerId);
     return i >= 0 ? i : 1000;
   };
   return [...sections].sort((a, b) => rank(a) - rank(b));
 }
 
-export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }) {
+export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport }) {
   let shownCode = null;
+
+  /**
+   * A section's rows for table(): a row whose id is one of its layer's choices (a currency code in
+   * Currencies, a language code in Languages) becomes a filter for the map. No per-layer code: any layer
+   * whose rows carry ids that are also its option's choices gets the same.
+   */
+  function rowsOf(section) {
+    return section.rows.map((r) => {
+      if (section.layerId === AIRPORTS_LAYER && r.id && onPickAirport) {
+        // an airport row opens that airport's card
+        return [r.label, r.value, null, { title: `Show ${r.label}`, onClick: () => onPickAirport(r.id), shown: false }];
+      }
+      const filter = r.url ? null : filterFor(section.layerId, r.id);
+      return [r.label, r.value, r.url, filter && {
+        title: `Show ${r.label} on the map (${filter.descriptor.title})`,
+        onClick: () => onFilter(filter, r.id),
+        shown: filter.shown,
+      }];
+    });
+  }
 
   /**
    * The picked place and the regions it sits in, largest first, each with its flag; a level that is a place
@@ -200,11 +270,6 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
     return wrap;
   }
 
-  function planned() {
-    return el('p', 'country-planned',
-      'Planned for this panel: notable relations with other countries, and travel advisories.');
-  }
-
   function open() {
     root.hidden = false;
   }
@@ -250,6 +315,9 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
       }
       if (timeZone && !place) {
         parts.push(zoneLine(timeZone));
+        if (timeZone.clock) {
+          parts.push(localTimeLine(timeZone)); // a one-zone country: the time there
+        }
       }
       if (presentFlags?.chain.length) {
         // what was clicked or searched for inside this country, with the regions it sits in
@@ -268,6 +336,10 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
       if (place && timeZone && timeZone.count > 1) {
         parts.push(zoneLine(timeZone, `Time zones in ${countryName}`)); // the country's spread, for comparison
       }
+      if (place && placeTimeZone?.clock) {
+        // the picked city's (or one-zone region's) time, under the zones and set apart
+        parts.push(localTimeLine(placeTimeZone, `Local time in ${place.name}`));
+      }
 
       if (atLabel) {
         parts.push(el('p', 'country-note',
@@ -285,16 +357,13 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
         section.append(el('p', 'source', 'Source: Wikidata'));
         parts.push(section);
       }
-      let plannedShown = false;
       for (const s of ordered(detail?.sections || [], activeLayers)) {
         const section = el('section', 'country-section');
         if (s.layerId === NEWS_LAYER) {
           section.classList.add('country-news');
-          parts.push(planned()); // the static facts end here; the news follows
-          plannedShown = true;
         }
         sectionHead(section, s.title, activeLayers.includes(s.layerId));
-        section.append(table(s.rows.map((r) => [r.label, r.value, r.url])));
+        section.append(table(rowsOf(s)));
         if (s.layerId === NEWS_LAYER && newsFocus) {
           // narrowed to the picked place: one click widens it back to the whole country
           const widen = el('button', 'text-button news-widen', `Show all news for ${countryName}`);
@@ -306,9 +375,6 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
           section.append(el('p', 'source', `Source: ${s.source}`));
         }
         parts.push(section);
-      }
-      if (!plannedShown) {
-        parts.push(planned());
       }
       root.replaceChildren(...parts);
       root.scrollTop = 0;
@@ -417,7 +483,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
         for (const s of today.detail.sections) {
           const section = el('section', 'country-section');
           sectionHead(section, `${s.title} (today's ${today.info.name})`, activeLayers.includes(s.layerId));
-          section.append(table(s.rows.map((r) => [r.label, r.value, r.url])));
+          section.append(table(rowsOf(s)));
           if (s.source) {
             section.append(el('p', 'source', `Source: ${s.source}`));
           }
@@ -429,11 +495,257 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace }
       root.scrollTop = 0;
     },
 
+    /**
+     * An airport's card (GET /api/airports/{code}): codes, country and city, local time, elevation, the FAA's
+     * delays for US airports, the weather now and forecast, and the runways.
+     *
+     * @param card { airport, weather, status } from the server
+     * @param country { code, name, wikidata } of the country it's in, or null
+     */
+    showAirport(card, { timeZone = null, country = null, onPickCountry: pickCountry } = {}) {
+      open();
+      const a = card.airport;
+      shownCode = `airport:${a.icao}`;
+      root.style.opacity = '1';
+      const parts = [];
+
+      const top = el('div', 'country-head');
+      top.append(el('h2', null, `✈ ${a.name}`));
+      const close = el('button', 'icon-button', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Close details');
+      close.addEventListener('click', onClose);
+      top.append(close);
+      const meta = el('p', 'country-meta');
+      meta.append(el('span', 'badge', a.iata));
+      const icao = el('span', 'badge', a.icao);
+      icao.title = 'ICAO code, used by pilots and air traffic control';
+      meta.append(icao);
+      for (const [text, url] of [['Wikipedia ↗', a.wikipedia], ['OurAirports ↗', `https://ourairports.com/airports/${a.icao}/`]]) {
+        if (url) {
+          const link = el('a', null, text);
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          meta.append(link);
+        }
+      }
+      parts.push(top, meta);
+
+      const where = el('p', 'country-capital');
+      if (country) {
+        const name = el('strong', null, country.name);
+        const children = country.wikidata ? [flagImage(country.wikidata, country.name, 'flag'), name] : [name];
+        where.append(pickButton(`Show ${country.name}`, () => pickCountry(country.code), ...children));
+      }
+      if (a.city) {
+        where.append(document.createTextNode(a.city));
+      }
+      parts.push(where);
+      if (timeZone) {
+        parts.push(zoneLine(timeZone));
+        if (timeZone.clock) {
+          parts.push(localTimeLine(timeZone));
+        }
+      }
+      const facts = el('p', 'country-capital');
+      facts.append(el('span', 'capital-label', 'Size'), document.createTextNode({ LARGE: 'Large airport', MEDIUM: 'Medium airport', SMALL: 'Small airport' }[a.size] || ''));
+      if (a.elevationFt !== null && a.elevationFt !== undefined) {
+        facts.append(el('span', 'capital-label', 'Elevation'), document.createTextNode(feetAndMetres(a.elevationFt)));
+      }
+      parts.push(facts);
+
+      if (card.status) {
+        const section = el('section', 'country-section');
+        section.append(el('h3', null, 'Delays and closures'));
+        if (!card.status.available) {
+          section.append(el('p', 'country-note', "The FAA's status feed couldn't be reached just now."));
+        }
+        else if (card.status.notices.length) {
+          const list = el('ul', 'airport-notices');
+          card.status.notices.forEach((n) => list.append(el('li', null, n)));
+          section.append(list);
+        }
+        else {
+          section.append(el('p', 'country-note', 'No delays, ground stops or closures reported.'));
+        }
+        section.append(el('p', 'source', `Source: FAA National Airspace System status${card.status.updated ? ` · updated ${card.status.updated}` : ''}`));
+        parts.push(section);
+      }
+
+      const weather = el('section', 'country-section');
+      weather.append(el('h3', null, 'Weather now'));
+      const w = card.weather;
+      if (w) {
+        const rows = [
+          ['Flying conditions', w.summary ? `${w.summary} (${w.category})` : w.category],
+          ['Weather', w.conditions],
+          ['Wind', w.wind],
+          ['Visibility', w.visibility],
+          ['Cloud', w.clouds],
+          ['Temperature', w.temperature],
+          ['Pressure', w.pressure],
+        ].filter(([, v]) => v);
+        weather.append(table(rows));
+        const raw = el('details', 'airport-raw');
+        raw.append(el('summary', null, w.forecast ? 'Report and forecast as issued (METAR, TAF)' : 'Report as issued (METAR)'));
+        raw.append(el('pre', null, [w.raw, w.forecast].filter(Boolean).join('\n\n')));
+        weather.append(raw);
+        weather.append(el('p', 'source', `Reported ${reportedAt(w.observed)} · Source: NOAA Aviation Weather Center`));
+      }
+      else {
+        weather.append(el('p', 'country-note', 'No current weather report from this airport.'));
+      }
+      parts.push(weather);
+
+      // filled in (and kept current every 30 s) by setAirportTraffic
+      const traffic = el('section', 'country-section on');
+      traffic.append(el('h3', null, 'Traffic nearby'), el('p', 'country-note airport-traffic', 'Listening for planes nearby…'),
+        el('p', 'source', 'Source: adsb.lol volunteer ADS-B receivers (ODbL)'));
+      parts.push(traffic);
+
+      if (a.runways?.length) {
+        const section = el('section', 'country-section');
+        section.append(el('h3', null, a.runways.length === 1 ? 'Runway' : `Runways (${a.runways.length})`));
+        section.append(table(a.runways.map((r) => [r.ends, [r.lengthFt ? feetAndMetres(r.lengthFt) : null, r.surface].filter(Boolean).join(' · ')])));
+        parts.push(section);
+      }
+      parts.push(el('p', 'source', 'Airport: OurAirports (public domain). Times are standard time; daylight saving isn’t applied.'));
+      root.replaceChildren(...parts);
+      root.scrollTop = 0;
+    },
+
+    /**
+     * A flight's card (GET /api/flights/{number}; the Flights tool): airline, the two airports with their
+     * local times, weather and delays, distance and time-zone change, and while airborne the plane's
+     * altitude, speed and progress and the aircraft itself. Ends with what free data can't give.
+     *
+     * @param zones { from, to } standard UTC offsets of the two airports (hours), or null
+     * @param localTime (offset) => "09:32 standard time"
+     */
+    showFlight(card, { zones = {}, localTime = () => null, onPickAirport: pickAirport, refreshSeconds = 30 } = {}) {
+      open();
+      shownCode = `flight:${card.number}`;
+      root.style.opacity = '1';
+      const parts = [];
+      const top = el('div', 'country-head');
+      top.append(el('h2', null, `✈ ${card.airline?.iata ? `${card.airline.iata} ${card.number.slice(card.airline.iata.length)}` : card.number}`));
+      const close = el('button', 'icon-button', '×');
+      close.type = 'button';
+      close.setAttribute('aria-label', 'Close details');
+      close.addEventListener('click', onClose);
+      top.append(close);
+      const meta = el('p', 'country-meta');
+      if (card.airline?.name) {
+        meta.append(el('span', null, card.airline.name));
+      }
+      const callsign = el('span', 'badge', card.callsign);
+      callsign.title = 'Callsign the plane broadcasts';
+      meta.append(callsign);
+      parts.push(top, meta);
+
+      // the two airports side by side
+      const route = el('div', 'flight-route');
+      for (const [end, zone, role] of [[card.origin, zones.from, 'From'], [card.destination, zones.to, 'To']]) {
+        const box = el('div', 'flight-end');
+        box.append(el('span', 'capital-label', role));
+        if (end?.place) {
+          const code = el('strong', 'flight-code', end.place.iata || end.place.icao);
+          box.append(end.airport && pickAirport ? pickButton(`Show ${end.place.name}`, () => pickAirport(end.airport.icao), code) : code);
+          box.append(el('span', 'flight-airport', [end.place.name, end.place.city].filter(Boolean).join(' · ')));
+          const time = localTime(zone);
+          if (time) {
+            box.append(el('span', 'flight-time', time));
+          }
+          if (end.weather) {
+            const w = end.weather;
+            box.append(el('span', 'flight-weather', [w.category, w.temperature?.split(',')[0], w.conditions].filter(Boolean).join(' · ')));
+          }
+          if (end.status?.notices?.length) {
+            end.status.notices.forEach((n) => box.append(el('span', 'flight-delay', n)));
+          }
+        }
+        else {
+          box.append(el('span', 'country-note', 'Unknown'));
+        }
+        route.append(box);
+      }
+      parts.push(route);
+
+      const facts = el('p', 'country-capital');
+      if (card.distanceKm) {
+        facts.append(el('span', 'capital-label', 'Distance'),
+          document.createTextNode(`${Math.round(card.distanceKm).toLocaleString()} km (${Math.round(card.distanceKm / 1.609).toLocaleString()} mi)`));
+      }
+      if (typeof zones.from === 'number' && typeof zones.to === 'number') {
+        const diff = zones.to - zones.from;
+        const hours = (h) => `${Math.abs(h) % 1 ? Math.abs(h).toFixed(1) : Math.abs(h)} h`;
+        facts.append(el('span', 'capital-label', 'Time zones'),
+          document.createTextNode(diff === 0 ? 'No change' : `${diff > 0 ? '+' : '−'}${hours(diff)} at arrival`));
+      }
+      parts.push(facts);
+
+      const live = el('section', 'country-section');
+      const p = card.live?.position;
+      if (p && !p.onGround) {
+        live.classList.add('on');
+        live.append(el('h3', null, 'In the air now'));
+        const rows = [
+          ['Altitude', p.altitudeFt !== null ? `${p.altitudeFt.toLocaleString()} ft (${Math.round(p.altitudeFt * 0.3048).toLocaleString()} m)` : null],
+          ['Speed', p.speedKt ? `${Math.round(p.speedKt)} kt (${Math.round(p.speedKt * 1.852).toLocaleString()} km/h) over the ground` : null],
+          ['Heading', typeof p.track === 'number' ? `${Math.round(p.track)}°` : null],
+          ['Climbing', p.verticalRateFpm && Math.abs(p.verticalRateFpm) > 300 ? `${p.verticalRateFpm > 0 ? 'Climbing' : 'Descending'} ${Math.abs(p.verticalRateFpm).toLocaleString()} ft/min` : null],
+          ['Progress', typeof card.live.progress === 'number'
+            ? `${Math.round(card.live.progress * 100)}% · ${Math.round(card.live.flownKm).toLocaleString()} km flown, ${Math.round(card.distanceKm - card.live.flownKm).toLocaleString()} km to go`
+            : null],
+        ].filter(([, v]) => v);
+        live.append(table(rows));
+        live.append(el('p', 'source', `Position heard ${Math.round(p.seenSeconds)} s ago · updates every ${refreshSeconds} s · Source: adsb.lol (ODbL)`));
+      }
+      else if (p?.onGround) {
+        live.append(el('h3', null, 'On the ground'));
+        live.append(el('p', 'country-note', 'The plane is broadcasting from the ground (before take-off or after landing).'));
+      }
+      else {
+        live.append(el('h3', null, 'Not in the air right now'));
+        live.append(el('p', 'country-note', `No live position for ${card.callsign}. It shows here once the plane is airborne and within range of a volunteer receiver.`));
+      }
+      parts.push(live);
+
+      const craft = card.aircraft;
+      if (craft || p?.registration) {
+        const section = el('section', 'country-section');
+        section.append(el('h3', null, 'Aircraft'));
+        section.append(table([
+          ['Type', craft ? [craft.manufacturer, craft.type].filter(Boolean).join(' ') : p.type],
+          ['Registration', craft?.registration || p?.registration],
+          ['Operator', craft?.owner ? `${craft.owner}${craft.ownerCountry ? ` (${craft.ownerCountry})` : ''}` : null],
+        ].filter(([, v]) => v)));
+        section.append(el('p', 'source', 'Source: adsbdb'));
+        parts.push(section);
+      }
+
+      const missing = el('p', 'country-note flight-missing');
+      missing.textContent = 'Not in free data: scheduled and actual times, gates, terminals, baggage belts and the inbound plane. '
+        + 'The route is the one usually flown under this number (community data), so a one-off change may not show.';
+      parts.push(missing);
+      parts.push(el('p', 'source', 'Routes and aircraft: adsbdb. Live positions: adsb.lol (ODbL). Weather: NOAA. US delays: FAA. Local times are standard time.'));
+      root.replaceChildren(...parts);
+    },
+
+    /** Updates the airport card's "Traffic nearby" line in place, without redrawing (or scrolling) the card. */
+    setAirportTraffic(text) {
+      const line = root.querySelector('.airport-traffic');
+      if (line) {
+        line.textContent = text;
+      }
+    },
+
     showError(info, message) {
       open();
       shownCode = info.code;
       root.style.opacity = '1';
-      root.replaceChildren(head(info), el('p', 'country-note', `Couldn't load details: ${message}`), planned());
+      root.replaceChildren(head(info), el('p', 'country-note', `Couldn't load details: ${message}`));
     },
 
     close() {

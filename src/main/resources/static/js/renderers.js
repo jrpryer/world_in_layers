@@ -166,10 +166,16 @@ function vectorRenderer(descriptor, ctx, styleFor) {
 
 /**
  * Marker shapes, so point layers that share the points colour stay apart: a feature's `marker` property
- * picks one (earthquakes are circles, volcanoes triangles, fire squares squares). Squares are drawn a little
- * smaller: they stand for areas packed side by side.
+ * picks one (earthquakes are circles, volcanoes triangles, fire squares squares, airports diamonds). Squares
+ * are drawn a little smaller: they stand for areas packed side by side. Diamonds are small: there are
+ * thousands of airports, and their size only tells large from small.
  */
-export const MARKER_SIZE = { circle: 1, triangle: 1.25, square: 0.8 };
+export const MARKER_SIZE = { circle: 1, triangle: 1.25, square: 0.8, diamond: 0.45 };
+
+/** A marker's colour: travel diamonds (airports) are gold; the hazards and news markers share the points orange. */
+export function markerColor(marker, t) {
+  return marker === 'diamond' ? t.travel : t.points;
+}
 
 function pointsRenderer(descriptor, ctx) {
   return vectorRenderer(descriptor, ctx, (feature, legend, cache) => {
@@ -179,11 +185,11 @@ function pointsRenderer(descriptor, ctx) {
     let style = cache.get(key);
     if (!style) {
       const t = ctx.theme();
-      const fill = new ol.style.Fill({ color: withAlpha(t.points, 0.78) });
+      const fill = new ol.style.Fill({ color: withAlpha(markerColor(marker, t), 0.78) });
       const stroke = new ol.style.Stroke({ color: t.surface, width: 1.5 }); // a ring separates overlapping markers
       const image = marker === 'circle'
         ? new ol.style.Circle({ radius, fill, stroke })
-        : new ol.style.RegularShape({ points: marker === 'triangle' ? 3 : 4, radius, angle: marker === 'square' ? Math.PI / 4 : 0, fill, stroke });
+        : new ol.style.RegularShape({ points: marker === 'triangle' ? 3 : 4, radius, angle: marker === 'square' ? Math.PI / 4 : 0, fill, stroke }); // a diamond is a square on its corner
       style = new ol.style.Style({
         image,
         zIndex: -Math.round(radius * 10), // big markers underneath, small ones on top
@@ -319,14 +325,18 @@ export function legendElement(descriptor, data, ctx) {
   else if (descriptor.kind === 'POINTS') {
     const sizes = el('div', 'legend-sizes');
     const marker = MARKER_SIZE[data.features[0]?.properties?.marker] ? data.features[0].properties.marker : 'circle';
-    for (const value of [legend.min, (legend.min + legend.max) / 2, legend.max]) {
+    // named classes (airports: small, medium, large) where the layer has them, else low, middle and high
+    const steps = legend.categories?.length
+      ? legend.categories.map((c) => [c.value, c.label])
+      : [legend.min, (legend.min + legend.max) / 2, legend.max].map((v) => [v, formatValue(v, legend)]);
+    for (const [value, caption] of steps) {
       const figure = el('figure');
       const dot = el('i', `marker-${marker}`);
       const d = Math.max(3, radiusFor(value, legend, ctx.markerScale()) * MARKER_SIZE[marker]) * 2;
       dot.style.width = `${d}px`;
       dot.style.height = `${d}px`;
-      dot.style.background = withAlpha(t.points, 0.78);
-      figure.append(dot, el('figcaption', null, formatValue(value, legend)));
+      dot.style.background = withAlpha(markerColor(marker, t), 0.78);
+      figure.append(dot, el('figcaption', null, caption));
       sizes.append(figure);
     }
     root.append(sizes);

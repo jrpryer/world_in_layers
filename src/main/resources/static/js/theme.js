@@ -15,6 +15,7 @@ export function readTheme() {
     edge: v('--map-edge'),
     select: v('--map-select'),
     points: v('--series-points'),
+    travel: v('--series-travel'),
     lines: v('--series-lines'),
     areas: v('--series-areas'),
     ramp: [1, 2, 3, 4, 5].map((i) => v(`--ramp-${i}`)),

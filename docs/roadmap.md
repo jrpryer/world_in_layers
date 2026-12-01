@@ -9,40 +9,16 @@ timeline support (present only, last 12 months, or back to 1900).
 
 ## In progress
 
-**Run order** (user's choice, 2026-11-30; the 1:05 AM scheduled task follows it and resumes at the first
-unticked item): the card filters below → Flights section under "Tools" (phase 1, then detailed airport
-maps, then live map extras; free data only) → the rest of the Travel layer → Country relations. Each slice
-starts only while the 5-hour usage window is under 50%, so one run may stop partway.
-
-- [ ] **Click a currency or language in the card to filter its layer** (staged 2026-11-30, scheduled to run
-  at 1:05 AM on 2026-12-01).
-  - **What the visitor sees:** with China selected, clicking "Chinese Yuan (CNY)" in the card switches the
-    Currency areas layer on (if it was off) with its drop-down set to CNY. The map then shows every country
-    that uses the yuan, and the layer panel gives that currency's overall figures. Same for languages: with
-    South Korea selected and Population on, clicking "Korean" switches Population off and Languages on
-    (only one shading layer at a time, D5), with the drop-down set to Korean. The selected country and its
-    card stay open, and the card refreshes (the clicked layer's section is now highlighted "On the map", D17).
-  - **How (generic, no per-layer code):** a card section names its layer (`CountrySection.layerId`), and its
-    rows carry ids (`Row.id`: the currency code in Currency areas' rows, the language code in Languages').
-    A row is clickable when that layer has an option whose choices include the row's id; the click calls
-    `setLayerOn(descriptor, true)` then `setOption(descriptor, option.key, row.id)` in `main.js`. That works
-    whether the layer was on or off, and the existing one-shading rule switches the other shading layer off.
-    Rows whose id isn't a choice (e.g. languages under 1 million speakers, left out of the drop-down) stay
-    plain text.
-  - **Where:** `country-panel.js` (the `table()` rows of layer sections, and the "today's" sections in
-    `showPast`). Pass the descriptors (or a lookup "layer id + row id → option") and an
-    `onFilterLayer(descriptor, key, value)` callback from `main.js`. Style like the existing `.pick` buttons
-    (text-looking, underline on hover), with a title such as "Show every country that uses the Chinese
-    Yuan". Optionally mark the row matching the layer's current choice ("shown on the map").
-  - **Checks:** a test in the browser for both examples above (China/CNY with Currency areas off and on;
-    South Korea/Korean with Population on), plus the past card (France in 1956 → French Franc). Front end
-    only, so the Java tests just need to stay green. Update this checklist, add a survey decision (D18) and
-    the project memory.
+Nothing in progress. The run order the user chose on 2026-11-30 (card filters → Flights → Travel → Country
+relations) was finished by hand on 2026-12-01.
 
 ## Queued
 
-- [ ] **Travel layer** ("Travel" group). Split into pieces that can each land on their own:
-  - [ ] **Travel advisories, from one country about another.** Advisories belong to the country that
+- [x] **Travel layer** ("Travel" group; done 2026-12-01, survey D20, except the visa and health pieces noted below).
+  Split into pieces that can each land on their own:
+  - [x] **Travel advisories, from one country about another** (done: `travel/Advisories` +
+    `TravelAdvisoriesLayer`, "Advice from" US/UK/Canada/Germany; US 213, UK 218 of 226 (8 names unmatched),
+    Canada 230, Germany 200 destinations; Australia's Smartraveller has no open feed, left out). Advisories belong to the country that
     issues them: the US advisory for Iran ("do not travel") shows in the **USA's** card, not in Russia's.
     With the Travel layer on and a country selected, the map shades every other country by that country's
     advice ("do not travel" down to "normal precautions"). Where the selected country publishes no
@@ -57,7 +33,10 @@ starts only while the 5-hour usage window is under 50%, so one run may stop part
       check.
     - Levels differ by source (US 1-4, UK mostly whole-country or parts "advise against all travel"), so
       map each to a common 4-step scale and say so in the legend.
-  - [ ] **Country card: a "Travel info" section, after News.** The selected country's own advisories:
+  - [x] **Country card: a "Travel info" section, after News** (done: plugs and voltage, driving side,
+    emergency numbers, calling code from Wikidata (`PrepareMapData.java travelfacts`); each government's
+    advice about the country, linked; an issuing country's own advice summed up, clickable to show it on the
+    map. Not done yet: visas by passport, CDC health notices). The selected country's own advisories:
     the countries it warns against, grouped by level ("Do not travel: Iran, North Korea, ..."), each linking
     to the full advice (or the US/UK fallback, labelled). Also, for visitors going there:
     - entry and visa requirements by passport (candidate: the open Passport Index dataset on GitHub; check
@@ -66,11 +45,17 @@ starts only while the 5-hour usage window is under 50%, so one run may stop part
     - health notices (CDC travel notices RSS);
     - local time and time zones (already in the card), currency and languages (already, and clickable once
       the scheduled filter item lands).
-  - [ ] **Airports as a Travel sub-layer.** Built as Flights tool slices 1a and 1b (below): airport points
+  - [x] **Airports as a Travel sub-layer.** Built as Flights tool slices 1a and 1b (below): airport points
     from OurAirports, an airport card, and at high zoom the airport's layout ("Detailed airport maps").
   - The layer is present-day only; advisories refresh daily on the server and are cached.
 
-- [ ] **Country relations in the card.** For the selected country, its notable relations with other
+- [x] **Country relations in the card** (done 2026-12-01, survey D21): a "Relations" card section and a
+  "Relations" shading layer (Politics group, "Relations of" any country; the card's "Its ties" row shows them on
+  the map). From Wikidata: 31 curated groups (military alliances, economic blocs, political groups) and the
+  ongoing wars, armed conflicts and trade wars since 2000 (16 at build time). Limits: Wikidata's memberships
+  are uneven (Ukraine shows no Council of Europe or OSCE), and it doesn't record which side a conflict's
+  participants are on, so the map says only "same conflict". Trade agreements (USMCA, CPTPP) aren't in yet.
+  Originally: For the selected country, its notable relations with other
   nations: trade agreements, pacts and alliances, trade wars, declared wars. Possible sources: Wikidata
   (memberships, treaties, alliances; "participant in" for wars), GDELT event pairs from the news already
   collected (cooperation vs conflict tone). Shown as a card section, and optionally as lines between
@@ -83,7 +68,7 @@ starts only while the 5-hour usage window is under 50%, so one run may stop part
 Tools are things you *do* on the map rather than layers you switch on. They open from the search box or a
 Tools button and use the same map, cards and link state.
 
-### [ ] Flights tool (the first tool), modelled on the Flighty iOS app
+### [x] Flights tool (the first tool), modelled on the Flighty iOS app (free phases done 2026-12-01, survey D19)
 
 Type a flight number (AA3455), an airline or an airport into the search box (or a Tools → Flights panel) to
 get a flight card and see the flight on the map. The goal is to get as close to Flighty as free data
@@ -112,13 +97,17 @@ filters (In progress) first, then phase 1 below, then "Detailed airport maps and
 parked.
 
 - [ ] **1. Free foundations** (next). Slices, each finished, tested and ticked before the next starts:
-  - [ ] **1a. Airports layer.** A `PrepareMapData.java airports` mode turns OurAirports' CSVs
+  - [x] **1a. Airports layer** (done 2026-12-01: `AirportsLayer` + `travel/Airports`, 4,008 airports, 724 KB;
+    diamonds, "Show" large/medium/all; the country card lists its airports, biggest first by class then
+    runway length, as passenger numbers aren't in the free data). Planned as: A `PrepareMapData.java airports` mode turns OurAirports' CSVs
     (`https://davidmegginson.github.io/ourairports-data/airports.csv` and `runways.csv`, public domain) into
     a bundled file: large and medium airports that have an IATA code (name, IATA/ICAO codes, type,
     position, elevation, country, city, longest runway). Served by a POINTS layer "Airports" in a new
     Travel group (present only, its own `marker` shape), with a tooltip like "JFK · John F. Kennedy
     International".
-  - [ ] **1b. Airport card.** Clicking an airport, or searching "JFK", "KJFK" or its name, opens a card with:
+  - [x] **1b. Airport card** (done 2026-12-01: `/api/airports/{code}`, `AviationWeather`, `FaaStatus`;
+    `?airport=JFK`; click a diamond, search by code or name, or pick one from a country card's Airports
+    section; airports are gold on the map). Planned as: Clicking an airport, or searching "JFK", "KJFK" or its name, opens a card with:
     - name, codes, city and country (flags as in the country card), elevation, runways, local time;
     - live parts from a cached server endpoint `/api/airports/{code}`: METAR and TAF weather from the
       aviationweather.gov Data API (`/api/data/metar?ids=KJFK&format=json`, `/api/data/taf?...`; NOAA, no
@@ -126,7 +115,8 @@ parked.
     - for US airports, delays and ground stops from the FAA NAS Status feed
       (`https://nasstatus.faa.gov/api/airport-status-information`, XML).
     Link state: `airport=KJFK`.
-  - [ ] **1c. Flight lookup.** The search box recognises flight numbers ("AA3455", "AA 3455", "AAL3455"):
+  - [x] **1c. Flight lookup** (done 2026-12-01: `travel/Flights` + `/api/flights/{number}`; adsbdb takes
+    "AA100" directly and returns the ICAO callsign, so no airline table was needed). Planned as: The search box recognises flight numbers ("AA3455", "AA 3455", "AAL3455"):
     - Airline codes IATA ↔ ICAO from Wikidata (P229/P230, CC0), bundled by a `PrepareMapData.java airlines`
       mode. Callsign = ICAO code + number.
     - Route (origin and destination) for a callsign from adsbdb (`https://api.adsbdb.com/v0/callsign/{cs}`,
@@ -139,24 +129,39 @@ parked.
     - Aircraft: registration and type from the ADS-B answer, plus owner and build year from adsbdb's
       aircraft endpoint (`/v0/aircraft/{hex}`) or the FAA registry.
     Link state: `flight=AA3455`.
-  - [ ] **1d. Flight card and map.**
+  - [x] **1d. Flight card and map** (done 2026-12-01: `?flight=BA172`, search box, gold great-circle route on
+    both maps, solid where flown, the plane turned to its heading, refreshed every 30 s). Planned as:
     - The card: airline and number; origin → destination, each with its local time now, weather and FAA
       status; time zone change ("+3 h"); great-circle distance.
     - The map: the route line on both maps, and the plane as a rotated marker with altitude, speed and
       progress.
     - Aircraft details, and a short note on what needs a paid feed (scheduled times, gates, baggage,
       inbound plane).
-  - [ ] **1e. (Optional) US on-time history.** BTS On-Time Performance monthly files (TranStats, large
+  - [ ] **1e. (Optional, deferred) US on-time history.** Deferred 2026-12-01: each month is a ~70 MB
+    download to boil down; worth it only if the US share of use justifies it. BTS On-Time Performance monthly files (TranStats, large
     zips): the share of a US flight number's arrivals that were late over the latest available months. Only
     if the download size is manageable; otherwise drop it.
 - [ ] **2. Paid status** (parked: free data only). If ever wanted, AeroAPI's Personal tier fits a personal
   project; the key would stay server-side in the git-ignored config, cached, with a monthly budget.
-- [ ] **3. Live map extras** (after the airport maps).
+- [x] **3. Live map extras** (done 2026-12-01: with an airport's card open, the planes within 25 nm are drawn
+  on both maps, gold in the air and grey on the ground, refreshed every 30 s (`/api/airports/{code}/traffic`,
+  adsb.lol). On the globe's close-up they sit at their stands. Hover shows the callsign; a click opens that
+  flight. If the route isn't known, the card still shows the plane. The open flight's path is drawn from the
+  positions heard since its card opened. Gates can't be highlighted: free data doesn't say which gate a
+  flight uses.) Planned as:
   - Other aircraft around the selected airport (an ADS-B area query).
   - The flight's track so far.
   - The flight's gate highlighted when known.
 
-### [ ] Detailed airport maps and terrain (after Flights phase 1)
+### [x] Detailed airport maps and terrain (done 2026-12-01)
+
+Built: the globe now zooms to street level (MapLibre zoom 17). From zoom 9 it draws OpenStreetMap detail
+from OpenFreeMap: water, roads, buildings (from 13), aprons, runways with their names, gold taxiways, and gate
+numbers from zoom 15 (e.g. JFK's B24-B35). Terrain is hillshading from the AWS Terrain Tiles; there's no
+3D tilt, as the globe keeps pitch off. Natural Earth's coarse coastlines fade out as the detail fades in.
+Zooming the flat map past its deepest level (zoom 7) hands over to the globe at the same spot (on the open
+airport, if any), and zooming back out returns to the flat map. A double-click zoom no longer also selects
+the country. Planned as:
 
 Our base maps are world-scale (Natural Earth). Airport-scale detail needs street-level map data, which only
 the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat map switches to the globe.**
@@ -193,6 +198,34 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
   for collected news.
 
 ## Done
+
+- [x] **Timeline: Now on the track, months that open out** (survey D23, 2026-12-01, the user's request).
+  - The separate Now button is gone; the "Now" at the end of the track is the button.
+  - The recent months fold into a narrow band labelled with the year ("2026") while the timeline is on a
+    year. Past the last year (on a month or Now), the band opens to a tick and initial per month while the
+    years close up, and it folds again when the timeline goes back to a year.
+  - On a phone, the open months fill the whole track, with a "‹ 2025" stub at the left: sliding onto it
+    (or ‹ from January) folds them back to the years.
+
+- [x] **Layer order, number keys and local time** (survey D22, 2026-12-01, the user's request).
+  - **Order:** the panel lists News first (under the base map) and Hazards last.
+  - **Number keys** run down the list: 1 states, 2 time zones, 3 News impact, 4 Currency areas, 5 Currency
+    value, 6 Languages, 7 Population, 8 Relations, 9 Airports, 0 Travel advisories, then − Active fires and
+    = Major earthquakes. Country borders has no key; Tropical storms and Volcanic eruptions have none left.
+  - **Local time:** the time at a picked city, an airport or a one-zone country is on its own large bold
+    line under the time zones; the zone lines show only the UTC offsets. The flight card's local times are
+    bold too.
+
+- [x] **Map defaults** (2026-12-01, the user's request): the latitude & longitude grid is always drawn and has
+  no switch (older links' `base=...grid` is ignored), and the map opens with no data layers on (it used to
+  open with Major earthquakes).
+
+- [x] **Card rows that filter the map** (survey D18, 2026-12-01). In a card, a currency or language row is a
+  button: China's "Chinese Yuan (CNY)" switches Currency areas on with CNY chosen; South Korea's "Korean"
+  switches Languages on with Korean (and Population off). The selection stays, the panel's drop-down
+  follows, and the row gets a "Shown" tag. Generic: any row whose id is a choice of its layer's option.
+  Works in past cards' "today's" sections too (France 1970 → French Franc). The currency data starts the
+  French franc in 1960, so France before then has no currency rows.
 
 - [x] **Card sections tied to the map** (survey D17). A card section whose layer is switched on (e.g. Volcanic
   eruptions, News) is lightly tinted with an "On the map" tag. Cards also show **time zones**:

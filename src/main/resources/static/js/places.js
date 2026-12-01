@@ -48,6 +48,26 @@ export function loadPlaces() {
   return loading;
 }
 
+let airportsLoading = null;
+
+/**
+ * Airports with scheduled flights (/data/airports.json, from OurAirports, prepared by
+ * scripts/PrepareMapData.java airports), for search. Loads the first time it's needed.
+ */
+export function loadAirports() {
+  if (!airportsLoading) {
+    airportsLoading = getJson('/data/airports.json')
+      .then((data) => data.airports.map(([icao, iata, name, size, lon, lat, elevationFt, iso, region, city]) => ({
+        icao, iata, name, size, lon, lat, elevationFt, iso, region, city,
+      })))
+      .catch((err) => {
+        airportsLoading = null;
+        throw err;
+      });
+  }
+  return airportsLoading;
+}
+
 /** A country's capital cities (most countries have one; a few, such as South Africa, have several). */
 export async function capitalsOf(iso) {
   if (!iso) {

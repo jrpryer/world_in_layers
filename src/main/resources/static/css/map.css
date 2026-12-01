@@ -27,6 +27,7 @@
   --map-edge: #b9b8ae;
   --map-select: #0b0b0b;
   --series-points: #eb6834;
+  --series-travel: #b8860b; /* airports and other travel markers: gold, apart from the hazards' orange */
   --series-lines: #1baf7a;
   --series-areas: #1baf7a;
 
@@ -60,6 +61,7 @@
     --map-edge: #3d3d39;
     --map-select: #f0efec;
     --series-points: #d95926;
+    --series-travel: #e6b422;
     --series-lines: #199e70;
     --series-areas: #199e70;
 
@@ -92,6 +94,7 @@
   --map-edge: #3d3d39;
   --map-select: #f0efec;
   --series-points: #d95926;
+  --series-travel: #e6b422;
   --series-lines: #199e70;
   --series-areas: #199e70;
   --ramp-1: #104281;
@@ -136,6 +139,13 @@ h1, h2, h3 { margin: 0; }
   position: absolute; left: 0; bottom: 10px; transform: translateX(-50%); white-space: nowrap;
   font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
   text-shadow: 0 0 3px var(--surface), 0 0 3px var(--surface), 0 0 3px var(--surface), 0 0 3px var(--surface);
+}
+
+/* a flight on the globe: its airports (pins in the travel gold) and the plane, turned to its heading */
+.route-end i { background: var(--series-travel); }
+.route-plane {
+  font: 22px system-ui, "Segoe UI Symbol", sans-serif; line-height: 1; color: var(--series-travel); pointer-events: none;
+  text-shadow: 0 0 2px var(--surface), 0 0 2px var(--surface), 0 0 2px var(--surface);
 }
 
 /* 2D / 3D switch and zoom buttons, bottom-right above the timeline (they work in both modes) */
@@ -295,6 +305,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .legend-sizes i { display: block; border-radius: 50%; border: 1.5px solid var(--surface); }
 .legend-sizes i.marker-square { border-radius: 0; }
 .legend-sizes i.marker-triangle { border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 90%, 0 90%); }
+.legend-sizes i.marker-diamond { border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 50%, 50% 100%, 0 50%); }
 .legend-line i { display: block; height: 0; border-top-style: solid; width: 28px; }
 
 /* ---------------------------------------------------------------- country panel */
@@ -323,8 +334,30 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .pick:hover strong { text-decoration: underline; text-underline-offset: 2px; }
 .pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .country-head .pick { margin: 0; padding: 2px; }
+/* the flight card: the two airports side by side */
+.flight-route { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
+.flight-end { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 12px; color: var(--ink-2); }
+.flight-code { font-size: 22px; line-height: 1.1; color: var(--ink); }
+.flight-end .pick { align-self: flex-start; }
+.flight-airport { color: var(--ink); }
+.flight-time { font-weight: 700; color: var(--ink); font-size: 13px; }
+.flight-delay { color: var(--danger, #c0392b); }
+.flight-missing { margin-top: 12px; font-size: 12px; }
+/* the airport card: FAA notices, and the weather report as issued */
+.airport-notices { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
+.airport-notices li + li { margin-top: 4px; }
+.airport-raw { margin-top: 8px; font-size: 12px; color: var(--muted); }
+.airport-raw summary { cursor: pointer; }
+.airport-raw pre { margin: 6px 0 0; white-space: pre-wrap; word-break: break-word; font-size: 11px; color: var(--ink-2); }
+/* a currency or language in a card table: dotted underline says it filters the map */
+.filter-label { text-decoration: underline dotted color-mix(in srgb, var(--ink) 40%, transparent); text-underline-offset: 3px; }
+.pick:hover .filter-label { text-decoration: underline solid; }
 .country-capital { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 0; font-size: 13px; color: var(--ink-2); }
 .capital-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+/* the local time of the picked place: large and bold, on a line of its own under the time zones */
+.local-time { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 8px 0 0; }
+.local-clock { font-size: 22px; font-weight: 700; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; }
+.local-note { font-size: 12px; color: var(--muted); }
 .news-widen { margin-top: 8px; }
 /* "hold 2 to show": the number key that shows a layer while held */
 .key-hint {
@@ -342,7 +375,6 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-section td:last-child:not([colspan]) { text-align: right; color: var(--ink-2); padding-left: 12px; }
 .country-section .source { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
 .country-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--control); color: var(--ink-2); font-size: 12px; }
-.country-planned { margin: 16px 0 0; color: var(--muted); font-size: 12px; }
 
 /* ---------------------------------------------------------------- tooltip & popup */
 
@@ -369,13 +401,60 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   width: min(820px, calc(100vw - 32px)); padding: 10px 14px 8px;
 }
 .timeline-row { display: flex; align-items: center; gap: 10px; }
-.timeline-track { flex: 1; position: relative; padding-bottom: 14px; }
-.timeline-track input { width: 100%; margin: 0; accent-color: var(--accent); }
+/* the drawn track (timeline.js, D23): the range input under it is invisible but keeps the keyboard */
+.timeline-track { flex: 1; position: relative; height: 34px; touch-action: none; cursor: pointer; }
+.timeline.disabled .timeline-track { cursor: default; }
+.tl-input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; pointer-events: none; }
+.tl-rail { position: absolute; left: 8px; right: 8px; top: 10px; height: 4px; }
+.tl-line { position: absolute; inset: 0; border-radius: 2px; background: var(--hairline); }
+.tl-fill { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: var(--accent); }
+/* the recent months: a narrow band when folded, a tick per month when open */
+.tl-band {
+  position: absolute; top: -3px; bottom: -3px; border-radius: 4px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.tl-month-mark {
+  position: absolute; top: 1px; bottom: 1px; width: 1px; margin-left: -0.5px; background: color-mix(in srgb, var(--ink) 45%, transparent);
+  opacity: 0;
+}
+.months-open .tl-month-mark { opacity: 1; }
+.tl-thumb {
+  position: absolute; top: 50%; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%;
+  background: var(--accent); border: 2px solid var(--surface); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+.timeline-track:has(.tl-input:focus-visible) .tl-thumb { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* opening and folding animate; while dragging, the thumb follows the pointer directly */
+.tl-band, .tl-fill, .tl-thumb, .timeline-ticks > * { transition: left 0.35s ease, width 0.35s ease, opacity 0.25s ease; }
+.tl-month-mark { transition: opacity 0.25s ease; }
+.timeline.dragging .tl-fill, .timeline.dragging .tl-thumb { transition: none; }
 .timeline-ticks { position: absolute; left: 8px; right: 8px; bottom: 0; height: 12px; font-size: 10px; color: var(--muted); }
-.timeline-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+.timeline-ticks .tl-label { position: absolute; transform: translateX(-50%); white-space: nowrap; line-height: 12px; }
+.tl-year { color: var(--ink-2); font-weight: 600; }
+.tl-year-open { opacity: 0; transform: translateX(-100%) !important; padding-right: 4px; color: var(--ink-2); font-weight: 600; }
+.tl-month { opacity: 0; font-size: 9px; }
+.tl-month.current { color: var(--ink); font-weight: 700; }
+.tl-month.tl-new-year { color: var(--ink-2); }
+.months-open .tl-month, .months-open .tl-year-open { opacity: 1; }
+.months-open .tl-year { opacity: 0; }
+/* the year labels near the band step aside while it's open, so they don't crowd the months */
+.months-open .tick-2000 { opacity: 0; }
+/* on a phone the open months fill the track: the decades go, the year before them waits at the left edge */
+.tl-previous { opacity: 0; transform: none !important; font-weight: 600; color: var(--ink-2); pointer-events: none; }
+.compact.months-open .tl-previous { opacity: 1; }
+.compact.months-open [class*="tick-"] { opacity: 0; }
+.compact .tl-year-open { display: none; }
+.tl-now {
+  position: absolute; transform: translateX(-45%); top: -1px; padding: 0 2px; border: 0; background: none;
+  font: inherit; font-size: 10px; font-weight: 700; line-height: 12px; color: var(--accent); cursor: pointer;
+}
+.tl-now:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 2px; }
+.tl-now:disabled { color: var(--muted); cursor: default; }
+.tl-now:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-radius: 3px; }
 .timeline-label { min-width: 118px; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .timeline-foot { display: flex; gap: 16px; align-items: baseline; justify-content: space-between; margin-top: 2px; }
 .timeline-note { margin: 0; min-height: 16px; font-size: 12px; color: var(--muted); }
+.timeline-note:empty { display: none; } /* no note: no blank line (it matters on a phone, where it has a row of its own) */
+.timeline-foot .attribution { margin-left: auto; }
 .timeline.disabled .timeline-track, .timeline.disabled .timeline-label { opacity: 0.45; }
 .attribution { margin: 0; font-size: 10px; color: var(--muted); text-align: right; }
 
@@ -387,8 +466,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   .country-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-height: 55vh; z-index: 15; }
   .timeline { width: calc(100vw - 24px); bottom: 12px; padding: 8px 10px 6px; }
   .timeline-label { min-width: 0; font-size: 12px; }
-  .timeline-ticks .tick-months, .timeline-ticks .tick-1925, .timeline-ticks .tick-1975 { display: none; }
-  #timeline-now { display: none; }
+  .timeline-ticks .tick-1925, .timeline-ticks .tick-1975 { display: none; }
   .ol-zoom { display: none; }
   .view-controls { right: 12px; bottom: 100px; }
   .view-controls .icon-button { display: none; } /* pinch to zoom on phones */

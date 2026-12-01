@@ -80,12 +80,13 @@
     <div class="timeline-row">
       <button id="timeline-prev" class="icon-button" type="button" title="Earlier" aria-label="Earlier">‹</button>
       <div class="timeline-track">
-        <input id="timeline-slider" type="range" min="0" max="0" value="0" aria-label="Timeline position">
-        <div id="timeline-ticks" class="timeline-ticks" aria-hidden="true"></div>
+        <!-- the real slider, kept for the keyboard and screen readers; the drawn track below is what's seen and dragged -->
+        <input id="timeline-slider" class="tl-input" type="range" min="0" max="0" value="0" aria-label="Timeline position">
+        <div id="timeline-rail" class="tl-rail" aria-hidden="true"></div>
+        <div id="timeline-ticks" class="timeline-ticks"></div>
       </div>
       <button id="timeline-next" class="icon-button" type="button" title="Later" aria-label="Later">›</button>
       <output id="timeline-label" class="timeline-label" for="timeline-slider">Now</output>
-      <button id="timeline-now" class="text-button" type="button">Now</button>
     </div>
     <div class="timeline-foot">
       <p id="timeline-note" class="timeline-note"></p>

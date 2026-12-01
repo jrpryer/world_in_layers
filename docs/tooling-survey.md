@@ -507,3 +507,136 @@ timeline shows what was going on then, and "now" means the last 12 months (fires
     are also sampled on a 12×12 grid. Zones under 3% of the samples are dropped as outline artefacts, so a
     sliver like El Paso's Mountain Time in Texas doesn't show.
   - The time-zone line is highlighted while the Time zones switch is on.
+
+### D18. Card rows that filter the map (2026-12-01)
+
+- **What it does:** in a card, a row whose id is one of its layer's choices is a button. Clicking "Chinese
+  Yuan (CNY)" in China's card switches Currency areas on with CNY chosen. Clicking "Korean" in South
+  Korea's card switches Languages on with Korean chosen; if Population was on, it switches off (one shading
+  layer at a time, D5). The selection and card stay. The layer panel's drop-down follows, and the row then
+  carries a small "Shown" tag.
+- **Generic, with no per-layer code:** a row is clickable when the section's layer has an option whose
+  choices include the row's id (`Row.id`). Today that's Currency areas (currency codes), Languages
+  (language codes) and Currency value (its "Compared with" currency). Languages under the drop-down's
+  cut-off, and rows whose ids are countries (Population, News), stay plain text.
+- **Past cards:** the same rows in the "today's" sections of a past state's card work too: France in 1970 →
+  French Franc shows the 9 places that used it then.
+- **Data gap:** the currency data (Unicode CLDR) starts the French franc in 1960, so France before 1960 has
+  no currency rows to click.
+
+### D19. The Flights tool and airport maps, on free data only (2026-12-01)
+
+- **Free data only** (the user's choice; a personal project). No keys and no accounts. Times, gates,
+  terminals, baggage and the inbound plane need a paid feed, so they're left out, and the card says so.
+- **Airports:** OurAirports (public domain), bundled by `PrepareMapData.java airports`. The 4,008 airports
+  with scheduled flights and an IATA code go in `static/data/airports.json`, shared by the server (layer,
+  card) and the browser (search). It's the "Airports" points layer in a new Travel group, drawn as gold
+  diamonds (`--series-travel`) apart from the hazards' orange.
+- **Airport card** (`/api/airports/{code}`, `?airport=JFK`):
+  - weather now and forecast from aviationweather.gov (NOAA, public domain), decoded into plain words, kept
+    10 min;
+  - US delays, ground stops and closures from the FAA's NAS status feed, kept 5 min; partial closures
+    ("closed to private planes") are left out;
+  - planes nearby from adsb.lol (`/traffic`, within 25 nm, kept 15 s).
+- **Flights** (`/api/flights/{number}`, `?flight=BA172`, the search box):
+  - route and airline from adsbdb, which accepts "BA172" or "BAW172" and returns the ICAO callsign;
+  - live position from adsb.lol (ODbL) by that callsign;
+  - aircraft type and owner from adsbdb by the transponder's hex code. adsbdb's photos are left out, as
+    they come from a third-party photo site.
+  - Unknown routes still show a broadcasting plane.
+  - All caches are in memory; `aviation.offline=true` keeps tests off the network.
+- **Close-up on the globe:**
+  - OpenFreeMap vector tiles (OpenStreetMap, OpenMapTiles schema, no key) from zoom 9, with Terrarium
+    hillshading from AWS Terrain Tiles. Fonts come from OpenFreeMap too.
+  - Natural Earth's coarse coastlines and outlines fade out there, the sea comes from OSM water, and
+    country hover and clicks are ignored, so a click doesn't drop the airport.
+  - The flat map's max zoom is now 8: past 7.25 it hands over to the globe at the same spot (the open
+    airport, offset for the card), and zooming back out below 6.5 returns.
+- **Not done:** US on-time history (BTS; about 70 MB a month to boil down), 3D terrain tilt (the globe keeps
+  pitch off), and gate highlighting (no free gate data).
+
+### D20. Travel advisories and travel info (2026-12-01)
+
+- **Advice belongs to the government that gives it.** `travel/Advisories` fetches four governments' advice,
+  twice a day, on a background thread of its own. The app's scheduler only runs with news ingestion, so it
+  can't be relied on here.
+  - US State Department RSS: levels 1-4, destinations by ISO alpha-3 in the link.
+  - UK FCDO via the GOV.UK Content API: one request per country, 150 ms apart, matched by name; the
+    strongest `alert_status` wins.
+  - Global Affairs Canada open data: `advisory-state` 0-3, ISO codes.
+  - German Federal Foreign Office open data: warning flags, ISO codes.
+- **One scale:** 1 normal precautions, 2 increased caution (or against travel to parts), 3 reconsider / avoid
+  non-essential travel (or against all travel to parts), 4 do not travel. Each government's own words are
+  kept for the card.
+- **Layer:** "Travel advisories" (REGION_SHADING, Travel group, present only), with an "Advice from" option,
+  US by default. There's no automatic "the selected country's view": the issuing country's card offers it
+  as a button instead (its row id is the option's choice, so the D18 card-filter mechanism does it with no
+  extra code).
+- **Card:** "Travel info" is ordered after News. It shows:
+  - visitor facts from Wikidata, bundled as `data/travel-facts.json` (plug letters converted from Wikidata's
+    standard names, e.g. NEMA 5-15 to B, BS 1363 to G);
+  - what each government advises about the country;
+  - for the US, UK, Canada and Germany, their own advice summed up.
+- **Not done:** visas by passport (the open Passport Index dataset needs a licence check), CDC health notices,
+  and Australia (no open feed found).
+
+### D21. Country relations (2026-12-01)
+
+- **Data:** Wikidata (CC0), bundled as `data/relations.json` by `PrepareMapData.java relations`.
+  - **Groups:** a curated list of 31 military alliances, economic blocs and political groups. Members come
+    from Wikidata's "member of" (P463), written out where Wikidata is incomplete (GCC, AUKUS, Five Eyes,
+    Quad). Near-universal bodies (UN, WTO) are left out: membership says nothing about a relation.
+  - **Conflicts:** wars, armed conflicts and trade wars started since 2000 with no end date, with articles
+    in 20 or more Wikipedias, and participants from P710.
+- **Layer "Relations"** (Politics group, present only, REGION_SHADING). "Relations of" picks the country.
+  Each other country is shaded by its strongest tie: same bloc/group 1, military ally 2, trade war 3, same war
+  or armed conflict 4. Wikidata doesn't say which side participants are on, so "same conflict" is all it
+  claims.
+- **Card:** a "Relations" section: alliances, blocs, groups, each conflict (with the others involved, linked
+  to Wikipedia), and an "Its ties" row whose id is the country, which the D18 card-filter mechanism turns
+  into "show these on the map".
+- The card's old "Planned for this panel" note is gone (relations and advisories both exist now).
+
+### D22. Panel order, number keys, local time (2026-12-01)
+
+- **Panel order** comes from `LayerRegistry`: `GROUP_PLACE` puts News first and Hazards last, the other groups
+  A-Z between, and layers A-Z within a group.
+- **Number keys follow the panel**, replacing D12's fixed list. The keys 1-9, 0, then "−" and "=" go down
+  the base map's States and Time zones (Country borders has none), then the data layers in panel order.
+  - A new layer shifts the keys after it. The user chose list order over stable keys.
+  - Layers past "=" get no key: today Tropical storms and Volcanic eruptions.
+- **Local time:** `summariseZones` returns the zone text (offsets only) and, for a single zone, `clock`. The
+  card draws that on its own line (`localTimeLine`: label, 22 px bold clock, "standard time") under the
+  zone lines, for a picked city or region, an airport, or a one-zone country. It's still standard time
+  only, as in D13.
+
+### D23. A drawn timeline track (2026-12-01)
+
+- **Why:** the browser's range input spaces every step evenly, so the months can't widen. `timeline.js` now
+  draws the track itself (`#timeline-rail`: line, fill, months band, thumb), with labels in
+  `#timeline-ticks`.
+- **Widths:** the months' band is 3.5% of the track folded and 34% open, with a 5% gap before Now. The years
+  share the rest evenly. `fraction(i)` gives a position's place along the track; pointer positions map back
+  to the nearest one.
+- **When it opens:** while the position is past the last year (a month or Now); folded on any year.
+  - Moving between years and months by the buttons or the keyboard opens or folds the band straight away,
+    with a 0.35 s CSS animation.
+  - During a drag the scale holds still and only settles on release, so the thumb never jumps under the
+    pointer.
+- **Folded label:** the year ("2026"), or "2025–26" when the 12 months span two years.
+- **Labels:** open, each month gets its initial (the chosen one bold), and the 2000 label steps aside. On a
+  phone only the chosen month's initial shows.
+- **Accessibility:** the real `<input type="range">` stays underneath, invisible and without pointer
+  events, so arrows, Home/End and screen readers work as before. Its focus ring is drawn on the thumb.
+- **Now:** the "Now" label is a button that returns to the present; it's disabled while already there. The
+  separate Now button is gone.
+- **On a phone** (≤ 760 px, the same breakpoint as the CSS), the open months fill the whole track. Only the
+  year before them stays, as a "‹ 2025" stub at the left edge (17%); the older years are off the track and
+  can't be picked. Sliding onto the stub, or ‹ from the first month, picks 2025, and the months fold back
+  into the year-by-year track. Folded, the band and the gap before Now are wider there (6% and 12%) so
+  "2026" and "Now" don't touch. Every month's initial shows again. The layout follows the breakpoint live,
+  e.g. when a phone turns sideways.
+- **Timeline note:** the borders notes are gone ("Borders shown are today's." and "Borders as they were on 1
+  January 1978"); the user found them redundant, as the borders follow the year shown. The note line now
+  only explains a greyed-out timeline, and folds away when empty, which saves a row on a phone. CShapes is
+  still credited in the attribution line.

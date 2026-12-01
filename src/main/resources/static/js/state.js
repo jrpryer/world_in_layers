@@ -5,11 +5,15 @@
  * this object and in the page URL - nowhere else. Nothing is stored on the server or shared, so one
  * visitor can never change what another sees (requirement 3), and any view can be shared as a link.
  *
- *   ?layers=earthquakes,languages&base=borders,grid&at=1964&country=JP&languages.language=es&view=2.5/0/0&theme=dark&mode=3d
+ *   ?layers=earthquakes,languages&base=borders&at=1964&country=JP&languages.language=es&view=2.5/0/0&theme=dark&mode=3d
  *   ?at=1960&past=365   (the Soviet Union as it was on 1 January 1960)
+ *   ?layers=airports&airport=JFK   (an airport's card)
+ *   ?flight=AA100   (a flight's card and route; the Flights tool)
  */
-const DEFAULT_LAYERS = ['earthquakes'];
-const DEFAULT_BASE = ['borders', 'grid'];
+// the map opens with no data layers on: the visitor picks what to see (2026-12-01)
+const DEFAULT_LAYERS = [];
+// the latitude & longitude grid is always drawn, so it isn't part of the base-map state any more
+const DEFAULT_BASE = ['borders'];
 
 export function readState(search = window.location.search) {
   const params = new URLSearchParams(search);
@@ -37,11 +41,15 @@ export function readState(search = window.location.search) {
     theme: theme === 'light' || theme === 'dark' ? theme : null, // null = follow the operating system
     mode: params.get('mode') === '3d' ? '3d' : null, // null = the flat (2D) map
     layers: new Set(list('layers', DEFAULT_LAYERS)),
-    base: new Set(list('base', DEFAULT_BASE)),
+    base: new Set(list('base', DEFAULT_BASE).filter((b) => b !== 'grid')), // older links still say "grid"
     at: at && /^\d{4}(-\d{2})?$/.test(at) ? at : null,
     country: params.get('country') || null,
     // a state of the past picked on the timeline (CShapes state code), e.g. past=365 for the Soviet Union in 1960
     past: /^\d+$/.test(params.get('past') || '') ? Number(params.get('past')) : null,
+    // an airport's card, by IATA or ICAO code, e.g. airport=JFK
+    airport: /^[A-Za-z0-9]{3,4}$/.test(params.get('airport') || '') ? params.get('airport').toUpperCase() : null,
+    // a flight's card, by its number, e.g. flight=AA100
+    flight: /^[A-Za-z0-9]{3,8}$/.test(params.get('flight') || '') ? params.get('flight').toUpperCase() : null,
     options,
     view,
   };
@@ -64,6 +72,12 @@ export function writeState(state) {
     }
     if (state.past) {
       params.set('past', state.past);
+    }
+    if (state.airport) {
+      params.set('airport', state.airport);
+    }
+    if (state.flight) {
+      params.set('flight', state.flight);
     }
     if (state.theme) {
       params.set('theme', state.theme);

@@ -13,7 +13,7 @@
  *
  * MapLibre (about 1 MB) loads the first time the globe is opened, so visitors who stay in 2D never fetch it.
  */
-import { radiusFor, areaStep, AREA_ALPHAS, scale, rampColor, MARKER_SIZE } from './renderers.js';
+import { radiusFor, areaStep, AREA_ALPHAS, scale, rampColor, MARKER_SIZE, markerColor } from './renderers.js';
 import { withAlpha } from './theme.js';
 
 const SCRIPT = '/webjars/maplibre-gl/dist/maplibre-gl.js';
@@ -21,7 +21,82 @@ const STYLESHEET = '/webjars/maplibre-gl/dist/maplibre-gl.css';
 const EARTH_CIRCUMFERENCE = 40075016.686; // metres at the equator
 const EARTH_RADIUS = 6371008.8; // metres
 const TILE_SIZE = 512;
-const MAX_ZOOM = 9;
+/** Street level: close enough to read an airport's gates (the detail layers below appear from DETAIL_ZOOM). */
+const MAX_ZOOM = 17;
+
+/**
+ * Close-up detail for the globe, shown only when zoomed in (so the world view stays as it was):
+ *  - OpenStreetMap data as vector tiles from OpenFreeMap (free, no key; OpenMapTiles schema): water, roads,
+ *    buildings, and airports' runways, taxiways, aprons and gate numbers;
+ *  - hillshaded terrain from the open Terrain Tiles on AWS (Mapzen's Terrarium format).
+ * The flat Equal Earth map can't place street-level tiles, so it hands over to the globe past its own
+ * deepest zoom (see main.js).
+ */
+const DETAIL_ZOOM = 9;
+const OPENFREEMAP = 'https://tiles.openfreemap.org/planet';
+const OPENFREEMAP_GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
+const TERRAIN_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+export const DETAIL_ATTRIBUTION = 'Close-up map: © OpenStreetMap contributors, OpenFreeMap · Terrain: Mapzen, AWS Open Data';
+
+/**
+ * Close in, the world-scale shapes (Natural Earth's 1:50m coastlines and borders) are too coarse: a coastline
+ * can run through an airport. So as the close-up appears, the sea becomes OpenStreetMap's water on a land-
+ * coloured background, the world's land fill fades out, and its outlines fade to a faint hint.
+ */
+const WORLD_FADE = ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM - 0.5, 1, DETAIL_ZOOM + 0.5, 0];
+const OUTLINE_FADE = ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM, 1, DETAIL_ZOOM + 2, 0.2];
+
+function oceanColor(t) {
+  return ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM - 0.5, t.ocean, DETAIL_ZOOM + 0.5, t.land];
+}
+
+/** The close-up layers, drawn over the land fill and under the borders and everything else. */
+function detailLayers(t) {
+  const is = (cls) => ['==', ['get', 'class'], cls];
+  const any = (...classes) => ['in', ['get', 'class'], ['literal', classes]];
+  const polygon = ['==', ['geometry-type'], 'Polygon'];
+  const line = ['==', ['geometry-type'], 'LineString'];
+  return [
+    { id: 'detail-hillshade', type: 'hillshade', source: 'terrain', minzoom: 6,
+      paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': withAlpha('#000000', 0.45), 'hillshade-highlight-color': withAlpha('#ffffff', 0.18), 'hillshade-accent-color': withAlpha('#000000', 0.2) } },
+    // from a little before the close-up, so the sea is already there as the background turns land-coloured
+    { id: 'detail-water', type: 'fill', source: 'openfreemap', 'source-layer': 'water', minzoom: DETAIL_ZOOM - 1, paint: { 'fill-color': t.ocean } },
+    { id: 'detail-aeroway-area', type: 'fill', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
+      filter: ['all', polygon, any('aerodrome', 'apron')],
+      paint: { 'fill-color': withAlpha(t.ink, 0.06), 'fill-outline-color': withAlpha(t.ink, 0.15) } },
+    { id: 'detail-roads', type: 'line', source: 'openfreemap', 'source-layer': 'transportation', minzoom: DETAIL_ZOOM,
+      filter: ['all', line, ['!', any('rail', 'transit', 'ferry', 'path', 'track')]],
+      paint: { 'line-color': withAlpha(t.ink, 0.22), 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.4, 14, 1.5, 17, 4] } },
+    { id: 'detail-buildings', type: 'fill', source: 'openfreemap', 'source-layer': 'building', minzoom: 13,
+      paint: { 'fill-color': withAlpha(t.ink, 0.16), 'fill-outline-color': withAlpha(t.ink, 0.3) } },
+    { id: 'detail-runway-area', type: 'fill', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
+      filter: ['all', polygon, any('runway', 'helipad')], paint: { 'fill-color': withAlpha(t.ink, 0.45) } },
+    { id: 'detail-taxiway', type: 'line', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
+      filter: ['all', line, is('taxiway')],
+      paint: { 'line-color': withAlpha(t.travel, 0.75), 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 10, 0.5, 14, 2, 17, 12] } },
+    { id: 'detail-runway', type: 'line', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
+      filter: ['all', line, is('runway')],
+      paint: { 'line-color': withAlpha(t.ink, 0.55), 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 9, 1, 13, 6, 17, 60] } },
+  ];
+}
+
+/** Labels for the close-up: runway ends and gate numbers, drawn on top. */
+function detailLabels(t) {
+  const halo = { 'text-color': t.ink, 'text-halo-color': t.surface, 'text-halo-width': 1.5 };
+  return [
+    { id: 'detail-runway-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: 12,
+      filter: ['all', ['==', ['get', 'class'], 'runway'], ['has', 'ref']],
+      layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'symbol-placement': 'line', 'text-max-angle': 30 },
+      paint: halo },
+    { id: 'detail-gate-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: 15,
+      filter: ['all', ['==', ['get', 'class'], 'gate'], ['has', 'ref']],
+      layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
+      paint: { ...halo, 'text-color': t.travel } },
+    { id: 'detail-airport-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aerodrome_label', minzoom: DETAIL_ZOOM, maxzoom: 14,
+      layout: { 'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2] },
+      paint: halo },
+  ];
+}
 const FLY_MS = 1100;
 const NOTHING = ['==', ['get', 'code'], '\u0000']; // a filter no feature matches
 const HOVERED = ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]; // shown only for the hovered shape
@@ -104,7 +179,10 @@ function borderLines(countries) {
 /** Marker icons are drawn at this radius (CSS pixels) and scaled per feature with icon-size. */
 const ICON_RADIUS = 16;
 
-/** A triangle or square marker as an image, in the points colour with a surface-coloured ring (as on the flat map). */
+/**
+ * A triangle, square or diamond marker as an image, in the points colour with a surface-coloured ring (as on
+ * the flat map).
+ */
 function markerImage(shape, t) {
   const ratio = 2;
   const size = (ICON_RADIUS * 2 + 4) * ratio;
@@ -115,14 +193,14 @@ function markerImage(shape, t) {
   const c = size / 2;
   const r = ICON_RADIUS * ratio;
   const corners = shape === 'triangle' ? 3 : 4;
-  const start = shape === 'triangle' ? -Math.PI / 2 : -Math.PI / 4; // point up; square sides level
+  const start = shape === 'square' ? -Math.PI / 4 : -Math.PI / 2; // triangle and diamond point up; square sides level
   g.beginPath();
   for (let i = 0; i < corners; i++) {
     const a = start + (i * 2 * Math.PI) / corners;
     g.lineTo(c + r * Math.cos(a), c + r * Math.sin(a) + (shape === 'triangle' ? r * 0.2 : 0));
   }
   g.closePath();
-  g.fillStyle = withAlpha(t.points, 0.78);
+  g.fillStyle = withAlpha(markerColor(shape, t), 0.78);
   g.fill();
   g.lineWidth = 1.5 * ratio;
   g.strokeStyle = t.surface;
@@ -131,7 +209,7 @@ function markerImage(shape, t) {
 }
 
 export function createGlobe({
-  container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getBase, getPadding, getHistory, getSelectedPast,
+  container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getRoute, getPlanes, getBase, getPadding, getHistory, getSelectedPast,
   markerScale, onHover, onLeave, onClick, onMove, onViewChange,
 }) {
   let maplibregl = null;
@@ -201,7 +279,11 @@ export function createGlobe({
       version: 8,
       projection: { type: 'globe' },
       sky: { 'atmosphere-blend': 0 },
+      glyphs: OPENFREEMAP_GLYPHS, // fonts for the close-up's labels (runways, gates)
       sources: {
+        // close-up detail, fetched only once zoomed in far enough for a layer that uses it
+        openfreemap: { type: 'vector', url: OPENFREEMAP },
+        terrain: { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 256, maxzoom: 15 },
         // promoteId: hover outlines use per-feature state, which (unlike changing a filter) doesn't make
         // MapLibre cut the whole file into tiles again on every mouse move
         countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0.3, promoteId: 'code' },
@@ -210,12 +292,17 @@ export function createGlobe({
         // the past year's states as shapes, to hover, click and outline them (promoteId: hover by feature state)
         'history-areas': { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3, promoteId: 'key' },
         graticule: { type: 'geojson', data: graticule() },
+        // a flight's great-circle route (Flights tool); its airports and plane are HTML markers
+        route: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        // planes near the open airport (Flights tool, live map extras)
+        planes: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       },
       layers: [
-        { id: 'ocean', type: 'background', paint: { 'background-color': t.ocean } },
+        { id: 'ocean', type: 'background', paint: { 'background-color': oceanColor(t) } },
         { id: 'graticule', type: 'line', source: 'graticule', paint: { 'line-color': t.graticule, 'line-width': 1 } },
-        { id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-color': t.land } },
-        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75 } },
+        { id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-color': t.land, 'fill-opacity': WORLD_FADE } },
+        ...detailLayers(t),
+        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75, 'line-opacity': OUTLINE_FADE } },
         // with the timeline in the past, that year's borders replace today's lines
         { id: 'history-border', type: 'line', source: 'history', layout: { visibility: 'none' }, paint: { 'line-color': t.border, 'line-width': 0.9 } },
         // time-zone layers go in here when first switched on (see ensureTimezones)
@@ -224,10 +311,10 @@ export function createGlobe({
         { id: 'subdivisions-anchor', type: 'background', layout: { visibility: 'none' } },
         { id: 'country-hover', type: 'line', source: 'countries', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
         // the selected country's outline in the hover style, while a place inside it is picked
-        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5 } },
+        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': OUTLINE_FADE } },
         // a surface-coloured halo under the outline keeps it visible on both light and dark fills
-        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
-        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5 } },
+        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5, 'line-opacity': OUTLINE_FADE } },
+        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5, 'line-opacity': OUTLINE_FADE } },
         { id: 'history-fill', type: 'fill', source: 'history-areas', layout: { visibility: 'none' }, paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } },
         { id: 'history-hover', type: 'line', source: 'history-areas', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
         { id: 'history-selected-halo', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
@@ -236,6 +323,13 @@ export function createGlobe({
         { id: 'anchor-AREAS', type: 'background', layout: { visibility: 'none' } },
         { id: 'anchor-LINES', type: 'background', layout: { visibility: 'none' } },
         { id: 'anchor-POINTS', type: 'background', layout: { visibility: 'none' } },
+        { id: 'route-halo', type: 'line', source: 'route', paint: { 'line-color': t.surface, 'line-width': 5 } },
+        { id: 'route-flown', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], true], paint: { 'line-color': t.travel, 'line-width': 2.5 } },
+        { id: 'route-ahead', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], false], paint: { 'line-color': t.travel, 'line-width': 2.5, 'line-dasharray': [2, 2] } },
+        ...detailLabels(t),
+        { id: 'planes', type: 'symbol', source: 'planes',
+          layout: { 'icon-image': ['case', ['get', 'onGround'], 'plane-ground', 'plane'], 'icon-rotate': ['coalesce', ['get', 'track'], 0],
+            'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-size': 0.5 } },
       ],
     };
   }
@@ -377,7 +471,121 @@ export function createGlobe({
     setFilter('country-context', places.length ? byCode(selected) : NOTHING);
 
     syncPin();
+    syncRoute();
+    syncPlanes(t);
     syncDataLayers(t);
+  }
+
+  /** Longitudes made continuous (179 then 181, not 179 then -179), so MapLibre draws a crossing the short way. */
+  function unwrap(path) {
+    const out = [];
+    for (const [lon, lat] of path || []) {
+      const prev = out.at(-1);
+      let l = lon;
+      while (prev && l - prev[0] > 180) {
+        l -= 360;
+      }
+      while (prev && prev[0] - l > 180) {
+        l += 360;
+      }
+      out.push([l, lat]);
+    }
+    return out;
+  }
+
+  /** A plane icon pointing north (icon-rotate turns it to the heading): gold in the air, grey on the ground. */
+  function planeImage(color, t) {
+    const size = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const g = canvas.getContext('2d');
+    g.translate(size / 2, size / 2);
+    g.rotate(-Math.PI / 2); // the ✈ glyph points east
+    g.font = '44px system-ui, "Segoe UI Symbol", sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.lineWidth = 6;
+    g.strokeStyle = t.surface;
+    g.strokeText('✈', 0, 0);
+    g.fillStyle = color;
+    g.fillText('✈', 0, 0);
+    return g.getImageData(0, 0, size, size);
+  }
+
+  function ensurePlaneImages(t) {
+    for (const [id, color] of [['plane', t.travel], ['plane-ground', withAlpha(t.ink, 0.55)]]) {
+      const image = planeImage(color, t);
+      if (map.hasImage(id)) {
+        map.updateImage(id, image);
+      }
+      else {
+        map.addImage(id, image, { pixelRatio: 2 });
+      }
+    }
+  }
+
+  let planesKey = '';
+  function syncPlanes(t) {
+    const list = getPlanes?.() || [];
+    const key = JSON.stringify(list.map((p) => [p.callsign, p.position.lon, p.position.lat, p.position.track]));
+    if (key === planesKey) {
+      return;
+    }
+    planesKey = key;
+    ensurePlaneImages(t);
+    map.getSource('planes').setData({
+      type: 'FeatureCollection',
+      features: list.map((p) => ({
+        type: 'Feature',
+        properties: { callsign: p.callsign || '', track: p.position.track ?? 0, onGround: Boolean(p.position.onGround) },
+        geometry: { type: 'Point', coordinates: [p.position.lon, p.position.lat] },
+      })),
+    });
+  }
+
+  let routeKey = '';
+  let routeMarkers = [];
+
+  /** The flight from main.js (getRoute): the line as GeoJSON, its airports and plane as HTML markers like the pin. */
+  function syncRoute() {
+    const flight = getRoute?.() || null;
+    const key = flight ? JSON.stringify(flight) : '';
+    if (key === routeKey) {
+      return;
+    }
+    routeKey = key;
+    routeMarkers.forEach((m) => m.remove());
+    routeMarkers = [];
+    const features = [];
+    if (flight) {
+      const flown = unwrap(flight.flown);
+      // the part ahead starts where the part flown ends, in the same run of longitudes
+      const ahead = unwrap([...(flown.length ? [flown.at(-1)] : []), ...(flight.ahead || [])]);
+      for (const [coords, isFlown] of [[flown, true], [ahead, false]]) {
+        if (coords.length > 1) {
+          features.push({ type: 'Feature', properties: { flown: isFlown }, geometry: { type: 'LineString', coordinates: coords } });
+        }
+      }
+      for (const end of flight.ends) {
+        const element = document.createElement('div');
+        element.className = 'globe-pin route-end';
+        const label = document.createElement('span');
+        label.textContent = end.label;
+        element.append(document.createElement('i'), label);
+        routeMarkers.push(new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(end.lonLat).addTo(map));
+      }
+      if (flight.plane) {
+        const element = document.createElement('div');
+        element.className = 'route-plane';
+        element.textContent = '✈';
+        element.style.transform = `rotate(${(flight.plane.track ?? 90) - 90}deg)`;
+        const holder = document.createElement('div');
+        holder.append(element);
+        routeMarkers.push(new maplibregl.Marker({ element: holder, anchor: 'center' }).setLngLat(flight.plane.lonLat).addTo(map));
+      }
+    }
+    map.getSource('route').setData({ type: 'FeatureCollection', features });
   }
 
   /** Country shading: one colour per ISO code, as a single match expression. */
@@ -462,7 +670,7 @@ export function createGlobe({
 
   /** Adds (or, after a theme change, redraws) the marker images a point layer uses. */
   function ensureMarkerImages(t) {
-    for (const shape of ['triangle', 'square']) {
+    for (const shape of ['triangle', 'square', 'diamond']) {
       const { image, pixelRatio } = markerImage(shape, t);
       if (map.hasImage(`marker-${shape}`)) {
         map.updateImage(`marker-${shape}`, image);
@@ -548,7 +756,7 @@ export function createGlobe({
 
   function applyTheme(t) {
     const paint = (id, property, value) => map.getLayer(id) && map.setPaintProperty(id, property, value);
-    paint('ocean', 'background-color', t.ocean);
+    paint('ocean', 'background-color', oceanColor(t));
     paint('graticule', 'line-color', t.graticule);
     paint('country-border', 'line-color', t.border);
     paint('history-border', 'line-color', t.border);
@@ -565,6 +773,18 @@ export function createGlobe({
     paint('place-fill', 'fill-color', withAlpha(t.select, 0.28));
     paint('place-line', 'line-color', withAlpha(t.select, 0.5));
     paint('subdivision-hover', 'line-color', t.select);
+    // the close-up layers take the new colours by being rebuilt
+    for (const layer of [...detailLayers(t), ...detailLabels(t)]) {
+      for (const [property, value] of Object.entries(layer.paint || {})) {
+        paint(layer.id, property, value);
+      }
+    }
+    if (map.hasImage('plane')) {
+      ensurePlaneImages(t);
+    }
+    paint('route-halo', 'line-color', t.surface);
+    paint('route-flown', 'line-color', t.travel);
+    paint('route-ahead', 'line-color', t.travel);
     for (const [id, entry] of dataLayers) {
       const source = `data:${id}`;
       if (entry.kind === 'AREAS') {
@@ -598,6 +818,13 @@ export function createGlobe({
   /** What's under a screen point, in the flat map's order: markers, lines, areas, states, countries. */
   function hitAt(point) {
     const near = [[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]];
+    // planes near the open airport come first: hover shows the callsign, a click opens that flight
+    const plane = map.getLayer('planes')
+      ? map.queryRenderedFeatures([[point.x - 9, point.y - 9], [point.x + 9, point.y + 9]], { layers: ['planes'] })[0]
+      : null;
+    if (plane) {
+      return { type: 'plane', properties: plane.properties, lonLat: plane.geometry.coordinates };
+    }
     const points = layerIdsOf('POINTS');
     if (points.length) {
       const found = map.queryRenderedFeatures(near, { layers: points });
@@ -680,7 +907,10 @@ export function createGlobe({
     if (!event || !loaded) {
       return;
     }
-    const hit = hitAt(event.point);
+    let hit = hitAt(event.point);
+    if (map.getZoom() >= DETAIL_ZOOM && !['plane', 'feature'].includes(hit?.type)) {
+      hit = null; // close in, the ground isn't the country: no outline or tooltip (clicks ignore it too)
+    }
     map.getCanvas().style.cursor = hit && hit.type !== 'sea' ? 'pointer' : '';
     setHovered(hit?.type === 'country' ? hit.properties.code : null, hit?.type === 'subdivision' ? hit.properties.code : null,
       hit?.type === 'past' ? hit.properties.key : null);
@@ -710,9 +940,18 @@ export function createGlobe({
       setHovered(null, null);
       onLeave();
     });
+    // a click waits a moment, so a double-click (zoom in) doesn't also select the country under it
+    let clickTimer = 0;
     map.on('click', (event) => {
-      onClick(hitAt(event.point), event.originalEvent.clientX, event.originalEvent.clientY);
+      clearTimeout(clickTimer);
+      const hit = hitAt(event.point);
+      if (map.getZoom() >= DETAIL_ZOOM && !['plane', 'feature'].includes(hit?.type)) {
+        return; // close in, a click on the ground isn't a request for the whole country (or to close the card)
+      }
+      const { clientX, clientY } = event.originalEvent;
+      clickTimer = setTimeout(() => onClick(hit, clientX, clientY), 250);
     });
+    map.on('dblclick', () => clearTimeout(clickTimer));
     map.on('move', () => onMove?.());
     map.on('resize', render); // e.g. a phone turned sideways: the clear part of the screen changes
     map.on('moveend', () => onViewChange?.(viewNow()));

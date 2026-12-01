@@ -48,12 +48,14 @@ function keyHint(key, what) {
 export function createLayerPanel(root, { descriptors, state, onToggle, onOption, onBase, keys = { base: {}, layers: {} } }) {
   const rows = new Map();
   const baseInputs = new Map();
+  const selects = new Map(); // "layer id|option key" -> its drop-down
   root.replaceChildren();
 
   const base = el('section', 'layer-group');
   base.append(el('h3', null, 'Base map'));
+  // the latitude & longitude grid is always drawn, so it has no switch
   for (const [id, label] of [['borders', 'Country borders'], ['subdivisions', 'States, provinces & regions'],
-    ['timezones', 'Time zones'], ['grid', 'Latitude & longitude grid']]) {
+    ['timezones', 'Time zones']]) {
     const wrap = el('div', 'layer');
     const row = el('label', 'layer-row');
     const input = checkbox(state.base.has(id));
@@ -110,6 +112,7 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
         select.value = option.defaultValue;
       }
       select.addEventListener('change', () => onOption(d, option.key, select.value));
+      selects.set(`${d.id}|${option.key}`, select);
       label.append(select);
       body.append(label);
     }
@@ -168,6 +171,13 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
       const input = baseInputs.get(id);
       if (input) {
         input.checked = on;
+      }
+    },
+    /** Shows a choice in a layer's drop-down when it was made elsewhere (e.g. by clicking a card row). */
+    setOptionValue(id, key, value) {
+      const select = selects.get(`${id}|${key}`);
+      if (select) {
+        select.value = value;
       }
     },
     setStatus(id, { text = '', error = false } = {}) {

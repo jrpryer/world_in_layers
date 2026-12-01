@@ -93,6 +93,325 @@ public class PrepareMapData {
 		if (what.equals("all") || what.equals("storms")) {
 			prepareStorms();
 		}
+		if (what.equals("all") || what.equals("airports")) {
+			prepareAirports();
+		}
+		if (what.equals("all") || what.equals("travelfacts")) {
+			prepareTravelFacts();
+		}
+		if (what.equals("all") || what.equals("relations")) {
+			prepareRelations();
+		}
+	}
+
+	// ------------------------------------------------------------------ country relations
+
+	/**
+	 * The groups the Relations layer knows: Wikidata id, short name, kind (military alliance, economic bloc or
+	 * political group). Curated: Wikidata's memberships are uneven, and near-universal bodies (the UN, the WTO)
+	 * say nothing about a relation. Ids checked against their labels on 2026-12-01.
+	 */
+	static final List<List<String>> RELATION_GROUPS = List.of(
+			List.of("Q7184", "NATO", "military"), List.of("Q318693", "CSTO", "military"),
+			List.of("Q108556886", "AUKUS", "military"), List.of("Q15978258", "Five Eyes", "military"),
+			List.of("Q458", "European Union", "economic"), List.of("Q166546", "EFTA", "economic"), List.of("Q8932", "European Economic Area", "economic"),
+			List.of("Q4264", "Mercosur", "economic"), List.of("Q7768", "ASEAN", "economic"), List.of("Q7795", "OPEC", "economic"),
+			List.of("Q205995", "Caribbean Community", "economic"), List.of("Q193272", "ECOWAS", "economic"), List.of("Q471690", "Andean Community", "economic"),
+			List.of("Q4173083", "Eurasian Economic Union", "economic"), List.of("Q243630", "BRICS", "economic"),
+			List.of("Q217172", "Gulf Cooperation Council", "economic"), List.of("Q11523819", "RCEP", "economic"),
+			List.of("Q170481", "APEC", "economic"), List.of("Q41550", "OECD", "economic"),
+			List.of("Q7159", "African Union", "political"), List.of("Q7785", "Commonwealth of Nations", "political"),
+			List.of("Q7172", "Arab League", "political"), List.of("Q7779", "CIS", "political"), List.of("Q8908", "Council of Europe", "political"),
+			List.of("Q19771", "G20", "political"), List.of("Q1764511", "G7", "political"), List.of("Q485207", "Shanghai Cooperation Organisation", "political"),
+			List.of("Q47543", "Organisation of Islamic Cooperation", "political"), List.of("Q81299", "OSCE", "political"),
+			List.of("Q596850", "Organization of Turkic States", "political"), List.of("Q244323", "Visegrád Group", "political"),
+			List.of("Q674182", "Arctic Council", "political"), List.of("Q0", "Quad", "military"));
+
+	/** Members written out where Wikidata's list is incomplete or missing (checked 2026-12-01). */
+	static final Map<String, List<String>> RELATION_MEMBERS = Map.of(
+			"Q217172", List.of("SA", "AE", "QA", "KW", "BH", "OM"),
+			"Q108556886", List.of("AU", "GB", "US"),
+			"Q15978258", List.of("AU", "CA", "NZ", "GB", "US"),
+			"Q0", List.of("US", "JP", "IN", "AU"));
+
+	/**
+	 * Writes src/main/resources/data/relations.json for the Relations layer, from Wikidata (CC0):
+	 * <ul>
+	 * <li>groups: [id, name, kind, member ISO codes] for the curated groups above;</li>
+	 * <li>conflicts: [id, name, start year, "war" or "trade war", participant ISO codes] for wars, armed
+	 * conflicts and trade wars started since 2000 with no end date, with articles in 20 or more Wikipedias
+	 * (a guard against stubs, though Wikidata still lists some conflicts that have quietly ended).</li>
+	 * </ul>
+	 */
+	static void prepareRelations() throws Exception {
+		StringBuilder values = new StringBuilder();
+		for (List<String> g : RELATION_GROUPS) {
+			if (!RELATION_MEMBERS.containsKey(g.get(0))) {
+				values.append(" wd:").append(g.get(0));
+			}
+		}
+		Map<String, Set<String>> members = new LinkedHashMap<>();
+		for (Map<String, String> r : sparql("SELECT ?org ?iso WHERE { VALUES ?org {" + values + " } ?c wdt:P463 ?org ; wdt:P297 ?iso . "
+				+ "FILTER NOT EXISTS { ?c wdt:P576 ?gone } }")) {
+			members.computeIfAbsent(qid(r.get("org")), k -> new java.util.TreeSet<>()).add(r.get("iso"));
+		}
+		List<Object> groups = new ArrayList<>();
+		for (List<String> g : RELATION_GROUPS) {
+			Set<String> isos = RELATION_MEMBERS.containsKey(g.get(0)) ? new java.util.TreeSet<>(RELATION_MEMBERS.get(g.get(0)))
+					: members.getOrDefault(g.get(0), Set.of());
+			if (isos.size() >= 2) {
+				groups.add(List.of(g.get(0), g.get(1), g.get(2), new ArrayList<>(isos)));
+			}
+			else {
+				System.out.println("  No members found for " + g.get(1) + "; left out");
+			}
+		}
+
+		List<Object> conflicts = new ArrayList<>();
+		for (Map<String, String> r : sparql("""
+				SELECT ?w ?wLabel ?cls (MIN(YEAR(?start)) AS ?year) (GROUP_CONCAT(DISTINCT ?iso; separator=",") AS ?isos) WHERE {
+				  VALUES ?cls { wd:Q198 wd:Q350604 wd:Q692412 }
+				  ?w wdt:P31/wdt:P279? ?cls ; wdt:P580 ?start ; wikibase:sitelinks ?links .
+				  FILTER(YEAR(?start) >= 2000 && YEAR(?start) <= YEAR(NOW()) && ?links >= 20)
+				  FILTER NOT EXISTS { ?w wdt:P582 ?end }
+				  ?w wdt:P710 ?p . ?p wdt:P297 ?iso . FILTER NOT EXISTS { ?p wdt:P576 ?gone }
+				  SERVICE wikibase:label { bd:serviceParam wikibase:language "en". }
+				} GROUP BY ?w ?wLabel ?cls""")) {
+			String id = qid(r.get("w"));
+			boolean tradeWar = r.get("cls").endsWith("Q692412");
+			boolean seen = conflicts.stream().anyMatch(c -> ((List<?>) c).get(0).equals(id));
+			if (!seen) {
+				conflicts.add(List.of(id, r.get("wLabel"), Double.parseDouble(r.get("year")), tradeWar ? "trade war" : "war",
+						List.of(r.get("isos").split(","))));
+			}
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "Wikidata (CC0), curated groups; fetched " + LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("groups", groups);
+		out.put("conflicts", conflicts);
+		Path target = Path.of("src", "main", "resources", "data", "relations.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %d groups and %d ongoing conflicts to %s (%,d KB)%n", groups.size(), conflicts.size(), target, Files.size(target) / 1024);
+	}
+
+	// ------------------------------------------------------------------ travel: facts for visitors
+
+	/** Plug standards as Wikidata names them -> the IEC letters travellers know them by. */
+	static final Map<String, String> PLUG_LETTERS = Map.ofEntries(
+			Map.entry("NEMA 1-15", "A"), Map.entry("NEMA 5-15", "B"), Map.entry("Europlug", "C"), Map.entry("BS 546", "D"),
+			Map.entry("CEE 7/5", "E"), Map.entry("CEE 7/4", "F"), Map.entry("Schuko", "F"), Map.entry("BS 1363", "G"),
+			Map.entry("SI 32", "H"), Map.entry("AS/NZS 3112", "I"), Map.entry("SN 441011", "J"), Map.entry("Danish plug", "K"),
+			Map.entry("CEI 23-50", "L"), Map.entry("NBR 14136", "N"), Map.entry("TIS 166-2549", "O"));
+
+	/**
+	 * Writes src/main/resources/data/travel-facts.json for the card's "Travel info": per country (ISO code), its
+	 * plug types (as letters, "Type C"), mains voltage, which side of the road it drives on, emergency phone
+	 * numbers and international calling code, from Wikidata (CC0).
+	 */
+	static void prepareTravelFacts() throws Exception {
+		List<Map<String, String>> rows = sparql("""
+				SELECT ?iso (GROUP_CONCAT(DISTINCT ?plugL; separator="|") AS ?plugs) (SAMPLE(?sideL) AS ?side)
+				       (GROUP_CONCAT(DISTINCT ?emL; separator="|") AS ?emergency) (SAMPLE(?volt) AS ?voltage) (SAMPLE(?code) AS ?calling)
+				WHERE {
+				  ?c wdt:P297 ?iso .
+				  FILTER NOT EXISTS { ?c wdt:P576 ?dissolved }
+				  OPTIONAL { ?c wdt:P2853 ?plug . ?plug rdfs:label ?plugL FILTER(LANG(?plugL) = "en") }
+				  OPTIONAL { ?c wdt:P1622 ?sd . ?sd rdfs:label ?sideL FILTER(LANG(?sideL) = "en") }
+				  OPTIONAL { ?c wdt:P2852 ?em . ?em rdfs:label ?emL FILTER(LANG(?emL) = "en") }
+				  OPTIONAL { ?c wdt:P2884 ?volt }
+				  OPTIONAL { ?c wdt:P474 ?code }
+				}
+				GROUP BY ?iso""");
+		Map<String, Object> countries = new TreeMap<>();
+		for (Map<String, String> r : rows) {
+			String iso = r.get("iso");
+			if (iso == null || !iso.matches("[A-Z]{2}")) {
+				continue;
+			}
+			Set<String> plugs = new java.util.TreeSet<>();
+			for (String label : java.util.Objects.requireNonNullElse(r.get("plugs"), "").split("\\|")) {
+				java.util.regex.Matcher type = java.util.regex.Pattern.compile("^Type ([A-O])\\b").matcher(label);
+				String letter = type.find() ? type.group(1) : PLUG_LETTERS.get(label.strip());
+				if (letter != null) {
+					plugs.add(letter);
+				}
+			}
+			List<String> emergency = new ArrayList<>();
+			for (String n : java.util.Objects.requireNonNullElse(r.get("emergency"), "").split("\\|")) {
+				if (n.matches("\\d{2,4}")) {
+					emergency.add(n);
+				}
+			}
+			// the general numbers first (112, 911, 999...), then the rest, shortest first
+			emergency.sort(java.util.Comparator.comparing((String n) -> !List.of("112", "911", "999", "000", "111", "119").contains(n))
+					.thenComparing(String::length).thenComparing(n -> n));
+			String side = r.get("side");
+			side = side == null ? null : side.contains("left") ? "left" : side.contains("right") ? "right" : null;
+			Double voltage = null;
+			try {
+				voltage = r.get("voltage") == null ? null : (double) Math.round(Double.parseDouble(r.get("voltage")));
+			}
+			catch (NumberFormatException e) {
+				// leave it out
+			}
+			List<Object> row = new ArrayList<>();
+			row.add(new ArrayList<>(plugs));
+			row.add(voltage);
+			row.add(side);
+			row.add(emergency.subList(0, Math.min(4, emergency.size())));
+			row.add(r.get("calling"));
+			countries.put(iso, row);
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "Wikidata (CC0), fetched " + LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("fields", List.of("plugs", "voltage", "drives", "emergency", "calling"));
+		out.put("countries", countries);
+		Path target = Path.of("src", "main", "resources", "data", "travel-facts.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote travel facts for %d countries to %s (%,d KB)%n", countries.size(), target, Files.size(target) / 1024);
+	}
+
+	// ------------------------------------------------------------------ travel: airports
+
+	static final String OURAIRPORTS = "https://davidmegginson.github.io/ourairports-data/";
+
+	/**
+	 * Writes static/data/airports.json for the Airports layer, the airport card and search: every airport with
+	 * scheduled passenger flights and an IATA code (about 4,000) from OurAirports (public domain). Each row:
+	 * [icao, iata, name, size (L large, M medium, S small), lon, lat, elevation ft, country ISO, region code,
+	 * city, Wikipedia URL, runways]. Runways are [ends ("04L/22R"), length ft, surface word], longest first,
+	 * closed ones left out. "icao" is the ICAO code, or the GPS code / OurAirports ident where there's none.
+	 */
+	static void prepareAirports() throws Exception {
+		Map<String, List<Object>> runways = new LinkedHashMap<>();
+		List<String> runwayLines = download(OURAIRPORTS + "runways.csv").lines().toList();
+		List<String> rh = csvRow(runwayLines.get(0));
+		for (String line : runwayLines.subList(1, runwayLines.size())) {
+			List<String> r = csvRow(line);
+			if (r.size() < rh.size() || "1".equals(r.get(rh.indexOf("closed")))) {
+				continue;
+			}
+			String ends = firstNonBlank(r.get(rh.indexOf("le_ident")), "?") + "/" + firstNonBlank(r.get(rh.indexOf("he_ident")), "?");
+			runways.computeIfAbsent(r.get(rh.indexOf("airport_ref")), k -> new ArrayList<>())
+					.add(java.util.Arrays.asList(ends.replace("/?", ""), numberOrNull(r.get(rh.indexOf("length_ft"))),
+							surfaceWord(r.get(rh.indexOf("surface")))));
+		}
+
+		List<String> lines = download(OURAIRPORTS + "airports.csv").lines().toList();
+		List<String> h = csvRow(lines.get(0));
+		List<Object> airports = new ArrayList<>();
+		for (String line : lines.subList(1, lines.size())) {
+			List<String> a = csvRow(line);
+			if (a.size() < h.size()) {
+				continue;
+			}
+			String type = a.get(h.indexOf("type"));
+			String size = switch (type) {
+				case "large_airport" -> "L";
+				case "medium_airport" -> "M";
+				case "small_airport" -> "S";
+				default -> null;
+			};
+			String iata = a.get(h.indexOf("iata_code")).strip();
+			if (size == null || iata.isEmpty() || !"yes".equals(a.get(h.indexOf("scheduled_service")))) {
+				continue;
+			}
+			List<Object> rw = new ArrayList<>(runways.getOrDefault(a.get(h.indexOf("id")), List.of()));
+			rw.sort((x, y) -> Double.compare(lengthOf(y), lengthOf(x)));
+			List<Object> row = new ArrayList<>();
+			row.add(firstNonBlank(a.get(h.indexOf("icao_code")), a.get(h.indexOf("gps_code")), a.get(h.indexOf("ident"))));
+			row.add(iata);
+			row.add(a.get(h.indexOf("name")));
+			row.add(size);
+			row.add(round(Double.parseDouble(a.get(h.indexOf("longitude_deg"))), 4));
+			row.add(round(Double.parseDouble(a.get(h.indexOf("latitude_deg"))), 4));
+			row.add(numberOrNull(a.get(h.indexOf("elevation_ft"))));
+			row.add(a.get(h.indexOf("iso_country")));
+			row.add(a.get(h.indexOf("iso_region")));
+			row.add(blankToNull(a.get(h.indexOf("municipality"))));
+			row.add(blankToNull(a.get(h.indexOf("wikipedia_link"))));
+			row.add(rw);
+			airports.add(row);
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "OurAirports (public domain), fetched " + LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("fields", List.of("icao", "iata", "name", "size", "lon", "lat", "elevationFt", "iso", "region", "city", "wikipedia", "runways"));
+		out.put("airports", airports);
+		Path target = Path.of("src", "main", "resources", "static", "data", "airports.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d airports to %s (%,d KB)%n", airports.size(), target, Files.size(target) / 1024);
+	}
+
+	/** A whole number from a CSV cell, or null when it's blank or not a number. */
+	static Double numberOrNull(String cell) {
+		int v = parseInt(cell);
+		return v == Integer.MIN_VALUE ? null : (double) v;
+	}
+
+	static double lengthOf(Object runway) {
+		Object length = ((List<?>) runway).get(1);
+		return length == null ? 0 : (Double) length;
+	}
+
+	/** OurAirports' free-text runway surfaces ("ASP", "CONC-G", "Asphalt") as one plain word. */
+	static String surfaceWord(String code) {
+		String s = code.toUpperCase(Locale.ROOT);
+		if (s.startsWith("ASP") || s.startsWith("BIT") || s.startsWith("PEM") || s.contains("ASPH")) {
+			return "asphalt";
+		}
+		if (s.startsWith("CON") || s.startsWith("PCC")) {
+			return "concrete";
+		}
+		if (s.startsWith("GRS") || s.startsWith("GRASS") || s.startsWith("TURF")) {
+			return "grass";
+		}
+		if (s.startsWith("GRE") || s.startsWith("GRV") || s.startsWith("GRAVEL")) {
+			return "gravel";
+		}
+		if (s.startsWith("DIRT") || s.startsWith("SAND") || s.startsWith("CLAY") || s.startsWith("LAT") || s.startsWith("SOIL") || s.startsWith("EARTH")) {
+			return "unpaved";
+		}
+		if (s.startsWith("WAT")) {
+			return "water";
+		}
+		if (s.startsWith("ICE") || s.startsWith("SNOW")) {
+			return "ice/snow";
+		}
+		return s.isBlank() ? null : "other";
+	}
+
+	/** One CSV line split into cells, honouring "quoted, cells" and doubled "" quotes. */
+	static List<String> csvRow(String line) {
+		List<String> cells = new ArrayList<>();
+		StringBuilder cell = new StringBuilder();
+		boolean quoted = false;
+		for (int i = 0; i < line.length(); i++) {
+			char c = line.charAt(i);
+			if (quoted) {
+				if (c == '"' && i + 1 < line.length() && line.charAt(i + 1) == '"') {
+					cell.append('"');
+					i++;
+				}
+				else if (c == '"') {
+					quoted = false;
+				}
+				else {
+					cell.append(c);
+				}
+			}
+			else if (c == '"') {
+				quoted = true;
+			}
+			else if (c == ',') {
+				cells.add(cell.toString());
+				cell.setLength(0);
+			}
+			else {
+				cell.append(c);
+			}
+		}
+		cells.add(cell.toString());
+		return cells;
 	}
 
 	// ------------------------------------------------------------------ hazards: volcanic eruptions

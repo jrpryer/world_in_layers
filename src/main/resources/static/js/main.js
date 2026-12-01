@@ -15,7 +15,7 @@ import { createCountryPanel } from './country-panel.js';
 import { readState, writeState } from './state.js';
 import { api, getJson } from './api.js';
 import { createSearch } from './search.js';
-import { createGlobe } from './globe.js';
+import { createGlobe, DETAIL_ATTRIBUTION } from './globe.js';
 import { flagsFor, hasFlag } from './flags.js';
 import { capitalsOf } from './places.js';
 
@@ -35,7 +35,9 @@ const view = new ol.View({
   projection,
   center: [0, 0],
   zoom: 2,
-  maxZoom: 7,
+  // one step past the deepest flat view (zoom 7, about 1 km a pixel): reaching it hands over to the globe,
+  // which can show street-level detail in the right place (see HANDOVER_ZOOM)
+  maxZoom: 8,
   enableRotation: false,
   // allow panning a little past the edge of the world, never further
   extent: ol.extent.buffer(worldExtent, ol.extent.getWidth(worldExtent) * 0.15),
@@ -146,7 +148,9 @@ async function refreshLayer(id) {
     globe.render();
     const n = data.features.length;
     panel.setStatus(id, {
-      text: d.kind === 'REGION_SHADING' ? `${n} countries and territories with data` : `${n.toLocaleString()} shown`,
+      text: d.kind === 'REGION_SHADING'
+        ? `${n} ${n === 1 ? 'country or territory' : 'countries and territories'} with data`
+        : `${n.toLocaleString()} shown`,
     });
   }
   catch (err) {
@@ -194,6 +198,36 @@ function setOption(d, key, value) {
 }
 
 /**
+ * A card row's id is one of its layer's choices (a currency or language code): show that choice on the map,
+ * switching the layer on if needed (another shading layer then switches off). The selection stays.
+ */
+function filterLayer(d, key, value) {
+  state.options[d.id] = { ...(state.options[d.id] || {}), [key]: value };
+  panel.setOptionValue(d.id, key, value);
+  if (active.has(d.id)) {
+    refreshLayer(d.id);
+    afterChange();
+  }
+  else {
+    setLayerOn(d, true); // fetches with the new choice, then refreshes the card
+  }
+}
+
+/**
+ * The option of a layer whose choices include the given value (e.g. Currency areas' "currency" for "CNY"),
+ * so the card can make that row a filter for the map. Null when the value isn't a choice.
+ */
+function filterFor(layerId, value) {
+  const d = descriptors.find((x) => x.id === layerId);
+  const option = value && d?.options.find((o) => o.choices.some((c) => c.value === value));
+  return option ? { descriptor: d, option, shown: active.has(d.id) && optionValue(d, option) === value } : null;
+}
+
+function optionValue(d, option) {
+  return state.options[d.id]?.[option.key] ?? option.defaultValue;
+}
+
+/**
  * @param fromPanel switched in the layer panel (not just held with a number key): switching the states off
  *        there also steps back from a picked state or city to the whole country
  */
@@ -219,7 +253,7 @@ function setBase(id, on, fromPanel = false) {
 
 function applyBase() {
   basemap.setBordersVisible(state.base.has('borders'));
-  basemap.setGraticuleVisible(state.base.has('grid'));
+  basemap.setGraticuleVisible(true); // the latitude & longitude grid is always on
   basemap.setSubdivisionsVisible(state.base.has('subdivisions')).catch((err) => {
     console.warn('Subdivisions failed to load', err);
   });
@@ -243,6 +277,9 @@ function updateAttribution() {
     : 'Borders: Natural Earth', 'Equal Earth projection'];
   for (const e of active.values()) {
     parts.push(`${e.descriptor.title}: ${e.descriptor.attribution}`);
+  }
+  if (is3d()) {
+    parts.push(DETAIL_ATTRIBUTION); // the globe's close-up layers
   }
   $('attribution').textContent = parts.join(' · ');
 }
@@ -368,9 +405,9 @@ function updateTimelineAvailability() {
     return;
   }
   timeline.setEnabled(true);
-  const borderDate = historyDate(state.at);
-  timeline.setNote(borderDate ? `Borders as they were on 1 January ${borderDate.slice(0, 4)} (CShapes 2.0).`
-    : state.at ? "Borders shown are today's." : '');
+  // no note while the timeline works: the borders follow the year shown, which goes without saying (the user's
+  // call, 2026-12-01); the line folds away when empty. The CShapes credit stays in the attribution line.
+  timeline.setNote('');
 }
 
 // ------------------------------------------------------------------ country focus
@@ -381,6 +418,11 @@ const countryPanel = createCountryPanel($('country-panel'), {
   onPickCountry: () => state.country && selectCountry(state.country),
   // a region's flag or the capital: select that place
   onPickPlace: (place) => goToPlace(place),
+  // a currency or language row: show it on its layer
+  filterFor,
+  onFilter: (f, value) => filterLayer(f.descriptor, f.option.key, value),
+  // an airport in the country card's Airports section
+  onPickAirport: (code) => selectAirport(code),
 });
 let countryController = null;
 /** The state, region, city or feature the visitor picked inside the selected country, if any. */
@@ -402,8 +444,10 @@ function selectCountry(code, { fit = true, place = null } = {}) {
   if (!basemap.feature(code)) {
     return false;
   }
+  clearFlight();
   state.country = code;
   state.past = null;
+  state.airport = null;
   basemap.setSelectedPast(null);
   currentPlace = place;
   if (!place) {
@@ -430,8 +474,10 @@ function selectCountry(code, { fit = true, place = null } = {}) {
  * outlines its borders of that year and opens its card.
  */
 function selectPast(feature, { fit = true, place = null } = {}) {
+  clearFlight();
   state.past = feature.get('gwcode');
   state.country = null;
+  state.airport = null;
   currentPlace = place;
   if (!place) {
     basemap.setSelectedPlaces([]);
@@ -452,7 +498,298 @@ function selectPast(feature, { fit = true, place = null } = {}) {
   writeState(state);
 }
 
+// ------------------------------------------------------------------ airports
+
+/** The airport card's latest answer, kept so the card can be redrawn (e.g. on a theme change) without a fetch. */
+let airportCard = null;
+
+/**
+ * Opens an airport's card (by IATA or ICAO code): its facts, local time, weather, US delays and runways, with
+ * a pin on the map. Selecting a country, state or past state closes it.
+ */
+async function selectAirport(code, { fit = true } = {}) {
+  hidePopup();
+  clearFlight();
+  state.airport = code;
+  state.country = null;
+  state.past = null;
+  currentPlace = null;
+  basemap.setSelected(null);
+  basemap.setSelectedPast(null);
+  basemap.setSelectedPlaces([]);
+  countryController?.abort();
+  const controller = new AbortController();
+  countryController = controller;
+  countryPanel.showLoading({ name: code, code: `airport:${code}` });
+  writeState(state);
+  let card;
+  try {
+    card = await getJson(`/api/airports/${encodeURIComponent(code)}`, { signal: controller.signal });
+  }
+  catch (err) {
+    if (!controller.signal.aborted) {
+      countryPanel.showError({ name: code, code: `airport:${code}` }, err.message);
+    }
+    return;
+  }
+  if (controller.signal.aborted) {
+    return;
+  }
+  airportCard = card;
+  const { lon, lat, iata } = card.airport;
+  setPin([lon, lat], iata);
+  if (fit) {
+    // about 50 km across: the airport and the city it serves
+    const around = [lon - 0.3, lat - 0.2, lon + 0.3, lat + 0.2];
+    const go = (animate) => basemap.fitLonLat(view, around, [lon, lat], countryPadding(), 7, { animate });
+    if (is3d()) {
+      flyGlobeLike(() => go(false));
+    }
+    else {
+      go(true);
+    }
+  }
+  await showAirportCard(controller);
+  refreshTraffic();
+}
+
+// planes heard near the open airport, refreshed every 30 s while its card is open
+let currentPlanes = [];
+let trafficTimer = 0;
+
+async function refreshTraffic() {
+  clearTimeout(trafficTimer);
+  const code = state.airport;
+  if (!code) {
+    return;
+  }
+  try {
+    const planes = await getJson(`/api/airports/${encodeURIComponent(code)}/traffic`);
+    if (state.airport !== code) {
+      return;
+    }
+    setPlanes(planes);
+    const airborne = planes.filter((x) => !x.position.onGround).length;
+    countryPanel.setAirportTraffic(planes.length
+      ? `${planes.length} planes within 25 nautical miles: ${airborne} in the air, ${planes.length - airborne} on the ground. Click one on the map for its flight.`
+      : 'No planes heard nearby right now (coverage depends on volunteer receivers).');
+  }
+  catch {
+    // keep what's drawn; try again next time
+  }
+  if (state.airport === code) {
+    trafficTimer = setTimeout(refreshTraffic, FLIGHT_REFRESH_MS);
+  }
+}
+
+function setPlanes(list) {
+  currentPlanes = list;
+  basemap.setPlanes(list);
+  globe.render();
+}
+
+function clearTraffic() {
+  clearTimeout(trafficTimer);
+  if (currentPlanes.length) {
+    setPlanes([]);
+  }
+}
+
+async function showAirportCard(controller = countryController) {
+  const card = airportCard;
+  if (!card || !state.airport) {
+    return;
+  }
+  const { lon, lat, iso } = card.airport;
+  const country = basemap.countryForIso(iso);
+  const timeZone = await zonesOfPlace({ lonLat: [lon, lat] });
+  if (controller?.signal.aborted || !state.airport) {
+    return;
+  }
+  countryPanel.showAirport(card, {
+    timeZone,
+    country: country ? { code: country.get('code'), name: country.get('name'), wikidata: country.get('wikidata') } : null,
+    onPickCountry: (code) => selectCountry(code),
+  });
+}
+
+// ------------------------------------------------------------------ flights
+
+/** The flight card's latest answer, and its route as drawn on both maps (null: no flight shown). */
+let flightCard = null;
+let currentRoute = null;
+let flightTimer = 0;
+const FLIGHT_REFRESH_MS = 30_000;
+/** Positions heard for the open flight since its card opened, oldest first: drawn as the path it actually took. */
+let flightTrack = [];
+
+/** Points along the great circle from a to b ([lon, lat] each), for drawing a route. */
+function greatCircle(a, b, steps = 96) {
+  const rad = Math.PI / 180;
+  const [l1, p1, l2, p2] = [a[0] * rad, a[1] * rad, b[0] * rad, b[1] * rad];
+  const d = 2 * Math.asin(Math.sqrt(Math.sin((p2 - p1) / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin((l2 - l1) / 2) ** 2));
+  if (d < 1e-9) {
+    return [a, b];
+  }
+  const out = [];
+  for (let i = 0; i <= steps; i++) {
+    const f = i / steps;
+    const A = Math.sin((1 - f) * d) / Math.sin(d);
+    const B = Math.sin(f * d) / Math.sin(d);
+    const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+    const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+    const z = A * Math.sin(p1) + B * Math.sin(p2);
+    out.push([Math.atan2(y, x) / rad, Math.atan2(z, Math.sqrt(x * x + y * y)) / rad]);
+  }
+  return out;
+}
+
+/** The route to draw for a flight card: flown (origin to plane) solid, the rest dashed. */
+function routeOf(card) {
+  const o = card.origin?.place;
+  const d = card.destination?.place;
+  const position = card.live?.position;
+  const plane = position && !position.onGround ? { lonLat: [position.lon, position.lat], track: position.track } : null;
+  if (!o || !d) {
+    // route unknown: just the plane, and the path heard since the card opened
+    return plane ? { flown: flightTrack.length > 1 ? flightTrack : [], ahead: [], ends: [], plane } : null;
+  }
+  const from = [o.lon, o.lat];
+  const to = [d.lon, d.lat];
+  // flown: the great circle up to the first position heard, then the positions heard since (the real path)
+  const heard = flightTrack.length ? flightTrack : plane ? [plane.lonLat] : [];
+  return {
+    flown: plane ? [...greatCircle(from, heard[0], 48), ...heard.slice(1)] : [],
+    ahead: plane ? greatCircle(plane.lonLat, to, 48) : greatCircle(from, to),
+    ends: [{ lonLat: from, label: o.iata || o.icao }, { lonLat: to, label: d.iata || d.icao }],
+    plane,
+  };
+}
+
+function setRoute(route) {
+  currentRoute = route;
+  basemap.setRoute(route);
+  globe.render();
+}
+
+/**
+ * Opens a flight's card by its number ("AA100"): route and airline, each end's weather and delays, and while
+ * it's airborne the plane on the map, refreshed every 30 seconds while the card is open.
+ */
+async function selectFlight(number, { fit = true } = {}) {
+  hidePopup();
+  const n = number.replace(/[\s-]/g, '').toUpperCase();
+  clearTraffic();
+  if (state.flight !== n) {
+    flightTrack = [];
+  }
+  state.flight = n;
+  state.airport = null;
+  state.country = null;
+  state.past = null;
+  currentPlace = null;
+  basemap.setSelected(null);
+  basemap.setSelectedPast(null);
+  basemap.setSelectedPlaces([]);
+  setPin(null);
+  countryPanel.showLoading({ name: `Flight ${n}`, code: `flight:${n}` });
+  writeState(state);
+  await refreshFlight({ fit });
+}
+
+async function refreshFlight({ fit = false } = {}) {
+  clearTimeout(flightTimer);
+  const n = state.flight;
+  if (!n) {
+    return;
+  }
+  countryController?.abort();
+  const controller = new AbortController();
+  countryController = controller;
+  let card;
+  try {
+    card = await getJson(`/api/flights/${encodeURIComponent(n)}`, { signal: controller.signal });
+  }
+  catch (err) {
+    if (!controller.signal.aborted && state.flight === n) {
+      flightCard = null;
+      setRoute(null);
+      countryPanel.showError({ name: `Flight ${n}`, code: `flight:${n}` }, err.message);
+    }
+    return;
+  }
+  if (controller.signal.aborted || state.flight !== n) {
+    return;
+  }
+  flightCard = card;
+  const p = card.live?.position;
+  if (p && !p.onGround) {
+    const last = flightTrack.at(-1);
+    if (!last || last[0] !== p.lon || last[1] !== p.lat) {
+      flightTrack.push([p.lon, p.lat]);
+    }
+  }
+  const route = routeOf(card);
+  setRoute(route);
+  if (fit && route) {
+    const path = [...route.flown, ...route.ahead];
+    if (is3d()) {
+      flyGlobeLike(() => basemap.fitPath(view, path, countryPadding(), { animate: false }));
+    }
+    else {
+      basemap.fitPath(view, path, countryPadding());
+    }
+  }
+  await showFlightCard(controller);
+  if (state.flight === n) {
+    flightTimer = setTimeout(() => refreshFlight(), FLIGHT_REFRESH_MS);
+  }
+}
+
+async function showFlightCard(controller = countryController) {
+  const card = flightCard;
+  if (!card || !state.flight) {
+    return;
+  }
+  const zoneAt = async (end) => {
+    if (!end?.place) {
+      return null;
+    }
+    try {
+      const zone = await basemap.timezoneAt([end.place.lon, end.place.lat]);
+      return zone ? zone.get('zone') : null;
+    }
+    catch {
+      return null;
+    }
+  };
+  const [fromZone, toZone] = await Promise.all([zoneAt(card.origin), zoneAt(card.destination)]);
+  if (controller?.signal.aborted || !state.flight) {
+    return;
+  }
+  countryPanel.showFlight(card, {
+    zones: { from: fromZone, to: toZone },
+    localTime: (offset) => (offset === null ? null : standardTime(offset)),
+    onPickAirport: (code) => selectAirport(code),
+    refreshSeconds: FLIGHT_REFRESH_MS / 1000,
+  });
+}
+
+function clearFlight() {
+  clearTraffic();
+  clearTimeout(flightTimer);
+  state.flight = null;
+  flightCard = null;
+  flightTrack = [];
+  if (currentRoute) {
+    setRoute(null);
+  }
+}
+
 function clearCountry() {
+  clearFlight();
+  state.airport = null;
+  airportCard = null;
   state.country = null;
   state.past = null;
   basemap.setSelectedPast(null);
@@ -701,7 +1038,8 @@ function summariseZones(zones) {
   }
   const on = state.base.has('timezones');
   if (offsets.length === 1) {
-    return { text: `${offsetText(offsets[0])} · ${standardTime(offsets[0])}`, count: 1, on };
+    // one zone: the card shows its offset, and the time there on a bold line of its own
+    return { text: offsetText(offsets[0]), count: 1, on, clock: clockAt(offsets[0]) };
   }
   return { text: `${offsetText(offsets[0])} to ${offsetText(offsets.at(-1))} · ${offsets.length} zones`, count: offsets.length, on };
 }
@@ -730,6 +1068,14 @@ async function zonesOfPlace(place) {
 }
 
 async function refreshCountry() {
+  if (state.flight) {
+    showFlightCard();
+    return;
+  }
+  if (state.airport) {
+    showAirportCard();
+    return;
+  }
   if (state.past) {
     refreshPast();
     return;
@@ -972,9 +1318,13 @@ function zoneLabel(label) {
  * doesn't).
  */
 function standardTime(offsetHours) {
+  return `${clockAt(offsetHours)} standard time`;
+}
+
+/** The clock time now at a standard offset from UTC, e.g. "09:32" (or "9:32 AM", by the visitor's locale). */
+function clockAt(offsetHours) {
   const at = new Date(Date.now() + offsetHours * 3600_000);
-  const time = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' }).format(at);
-  return `${time} standard time`;
+  return new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' }).format(at);
 }
 
 /** A time zone's own tooltip (over open sea): "UTC−05:00" / "09:32 standard time" / example places. */
@@ -1059,7 +1409,16 @@ function hidePopup() {
 }
 
 map.on('singleclick', (event) => {
+  const plane = currentPlanes.length ? basemap.planeAtPixel(map, event.pixel) : null;
+  if (plane) {
+    selectFlight(plane);
+    return;
+  }
   const hit = hitTest(event.pixel);
+  if (hit?.type === 'feature' && hit.feature.get('airport')) {
+    selectAirport(hit.feature.get('airport'), { fit: false });
+    return;
+  }
   if (hit?.type === 'feature') {
     // pin the popup to a marker's own position; for shapes and lines, to where the visitor clicked
     const geometry = hit.feature.getGeometry();
@@ -1091,29 +1450,26 @@ document.addEventListener('keydown', (event) => {
 // ------------------------------------------------------------------ hold a number key to show a layer
 
 /**
- * Number keys show a layer for as long as they're held, for a quick look: 1 the states, provinces and
- * regions, 2 News impact, 3 Major earthquakes, then the other layers in the panel's order. Letting go puts
- * everything back as it was, including a shading layer the held one had to switch off. Shift + the number
- * switches the layer on or off for good instead.
+ * Number keys show a layer for as long as they're held, for a quick look. They run down the layer panel in
+ * order: 1 states, provinces and regions, 2 time zones, then the data layers (News first, Hazards last).
+ * Letting go puts everything back as it was, including a shading layer the held one had to switch off.
+ * Shift + the number switches the layer on or off for good instead.
  */
 let keyBindings = new Map(); // '1' -> { base: 'subdivisions' } | { layer: descriptor }
 const heldKeys = new Map(); // key -> how to undo it (null when the layer was already on)
 
 /**
- * The layers' keys, in a fixed order so a new layer never moves an existing one: News 2, earthquakes 3, the
- * other hazards, then the rest. After 9 come the two keys beside 0 on the number row, "-" and "=". Layers not
- * listed here (new ones) take any keys left over.
+ * The keys in number-row order: 1-9, then 0, then the two keys beside it, "-" and "=". They're handed out
+ * down the layer panel: the base map's switches (Country borders excepted: it's nearly always on), then the
+ * data layers in the panel's order (News first, Hazards last). Layers past the last key have none.
  */
-const KEY_ORDER = ['news-impact', 'earthquakes', 'volcanoes', 'storms', 'wildfires', 'currency-areas', 'currency-value', 'languages', 'population'];
-const LAYER_KEYS = ['2', '3', '4', '5', '6', '7', '8', '9', '-', '='];
+const NUMBER_ROW = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='];
+const BASE_WITH_KEYS = ['subdivisions', 'timezones'];
 
 function numberKeys(list) {
-  const bindings = new Map([['1', { base: 'subdivisions' }], ['0', { base: 'timezones' }]]);
-  const ordered = [
-    ...KEY_ORDER.map((id) => list.find((d) => d.id === id)).filter(Boolean),
-    ...list.filter((d) => !KEY_ORDER.includes(d.id)),
-  ];
-  ordered.slice(0, LAYER_KEYS.length).forEach((d, i) => bindings.set(LAYER_KEYS[i], { layer: d }));
+  const bindings = new Map();
+  const targets = [...BASE_WITH_KEYS.map((id) => ({ base: id })), ...list.map((d) => ({ layer: d }))];
+  targets.slice(0, NUMBER_ROW.length).forEach((target, i) => bindings.set(NUMBER_ROW[i], target));
   return bindings;
 }
 
@@ -1319,7 +1675,20 @@ setInterval(loadUpdateStatus, 5 * 60000); // pick up scheduled collections and o
 
 // ------------------------------------------------------------------ search
 
-createSearch({ input: $('country-search'), list: $('search-results'), onPick: goToPlace });
+createSearch({
+  input: $('country-search'), list: $('search-results'),
+  onPick: (place) => {
+    if (place.flight) {
+      selectFlight(place.flight);
+    }
+    else if (place.airport) {
+      selectAirport(place.airport);
+    }
+    else {
+      goToPlace(place);
+    }
+  },
+});
 
 // ------------------------------------------------------------------ theme & layout
 
@@ -1393,8 +1762,10 @@ const globe = createGlobe({
   getSelectedPast: () => (state.past ? basemap.historyFeatureByState(state.past)?.get('key') || null : null),
   getSelectedPlaces: () => basemap.selectedPlaceCodes(),
   getPin: () => currentPin,
+  getRoute: () => currentRoute,
+  getPlanes: () => currentPlanes,
   getBase: () => ({
-    borders: state.base.has('borders'), grid: state.base.has('grid'),
+    borders: state.base.has('borders'), grid: true, // always on
     subdivisions: state.base.has('subdivisions'), timezones: state.base.has('timezones'),
   }),
   getHistory: () => historyFeatures,
@@ -1410,6 +1781,11 @@ const globe = createGlobe({
       const { center, resolution } = flatViewFor(globeView);
       state.view = { center, zoom: Math.max(view.getMinZoom(), view.getZoomForResolution(resolution)) };
       writeState(state);
+      if (handedOver && state.view.zoom < FLAT_MAX_ZOOM - 0.5) {
+        // zoomed back out after the flat map handed over: back to the flat map
+        handedOver = false;
+        setMode('2d');
+      }
     }
   },
 });
@@ -1461,6 +1837,13 @@ function flyGlobeLike(fitFlat) {
 /** The same tooltips as the flat map: values lead, names follow. */
 function globeHover(hit, clientX, clientY) {
   const p = hit.properties;
+  if (hit.type === 'plane') {
+    placeTooltip(clientX, clientY, [
+      line('strong', p.callsign || 'No callsign broadcast'),
+      line('span', `${p.onGround ? 'On the ground' : 'In the air'}${p.callsign ? ' · click for its flight' : ''}`),
+    ]);
+    return;
+  }
   const coordinate = hit.lonLat ? ol.proj.fromLonLat(hit.lonLat, projection) : null;
   if (hit.type === 'sea') {
     const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
@@ -1494,7 +1877,15 @@ function globeHover(hit, clientX, clientY) {
 function globeClick(hit) {
   hidePopup();
   tooltip.hidden = true;
-  if (hit?.type === 'feature') {
+  if (hit?.type === 'plane') {
+    if (hit.properties.callsign) {
+      selectFlight(hit.properties.callsign);
+    }
+  }
+  else if (hit?.type === 'feature' && hit.properties.airport) {
+    selectAirport(hit.properties.airport, { fit: false });
+  }
+  else if (hit?.type === 'feature') {
     showPopupAt(hit.properties, hit.layerId, hit.lonLat);
   }
   else if (hit?.type === 'country') {
@@ -1516,6 +1907,42 @@ function globeClick(hit) {
 
 function is3d() {
   return state.mode === '3d';
+}
+
+/**
+ * The flat map's deepest zoom (about 1 km a pixel). Past it Equal Earth can't place street-level map tiles, so
+ * zooming further in (to anything over HANDOVER_ZOOM) hands over to the globe at the same spot, and zooming the
+ * globe back out below the flat map's deepest zoom returns to the flat map. Only an automatic hand-over goes
+ * back by itself; choosing 3D with the switch stays.
+ */
+const FLAT_MAX_ZOOM = 7;
+const HANDOVER_ZOOM = FLAT_MAX_ZOOM + 0.25;
+let handedOver = false;
+
+map.on('moveend', () => {
+  if (!is3d() && view.getZoom() > HANDOVER_ZOOM) {
+    handOverToGlobe();
+  }
+});
+
+function handOverToGlobe() {
+  // where to carry on in: the open airport's card, else what the flat map zoomed in on (its centre; a mouse-wheel
+  // zoom has already moved the centre towards the pointer)
+  const target = state.airport && airportCard
+    ? [airportCard.airport.lon, airportCard.airport.lat]
+    : ol.proj.toLonLat(view.getCenter(), projection);
+  view.setZoom(FLAT_MAX_ZOOM); // the globe takes the scale the flat map stopped at
+  const mpp = view.getResolution() / 16; // on in to the close-up: runways and roads show at about 60 m a pixel
+  if (state.airport && !narrow()) {
+    // the card covers the right of the screen: aim east of the airport so it lands in the middle of what's clear
+    const shift = (countryPadding()[1] - viewPadding().right) / 2;
+    target[0] += (shift * mpp) / (111_320 * Math.cos((target[1] * Math.PI) / 180));
+  }
+  setMode('3d').then(() => {
+    // only now: while the globe is still appearing it reports its starting view, which would send it straight back
+    handedOver = true;
+    globe.flyTo(target, mpp);
+  });
 }
 
 /** Switches between the flat map and the globe, keeping the same place in view at the same ground scale. */
@@ -1543,11 +1970,16 @@ function setMode(mode) {
   }
   tooltip.hidden = true;
   hidePopup();
+  updateAttribution();
   writeState(state);
+  return to3d ? shown : Promise.resolve();
 }
 
 for (const b of document.querySelectorAll('[data-view]')) {
-  b.addEventListener('click', () => setMode(b.dataset.view));
+  b.addEventListener('click', () => {
+    handedOver = false; // chosen with the switch: stays until switched back
+    setMode(b.dataset.view);
+  });
 }
 $('zoom-in').addEventListener('click', () => (is3d() ? globe.zoomBy(1.6) : view.animate({ zoom: view.getZoom() + 1, duration: 250 })));
 $('zoom-out').addEventListener('click', () => (is3d() ? globe.zoomBy(1 / 1.6) : view.animate({ zoom: view.getZoom() - 1, duration: 250 })));
@@ -1610,7 +2042,13 @@ async function start() {
   updateHistory(); // a link into the past opens with that year's borders
   loadUpdateStatus();
 
-  if (state.country && !selectCountry(state.country, { fit: !linkHasView })) {
+  if (state.flight) {
+    selectFlight(state.flight, { fit: !linkHasView });
+  }
+  else if (state.airport) {
+    selectAirport(state.airport, { fit: !linkHasView });
+  }
+  else if (state.country && !selectCountry(state.country, { fit: !linkHasView })) {
     // small countries exist only in the detailed shapes, which arrive a moment later
     const code = state.country;
     state.country = null;

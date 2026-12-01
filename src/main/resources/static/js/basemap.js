@@ -185,6 +185,75 @@ export function createBasemap(getTheme) {
   });
   const pin = new ol.layer.Vector({ ...LIVE, source: pinSource, style: pinStyle, zIndex: 30 });
 
+  // a flight: its great-circle route, its two airports and, while airborne, the plane (Flights tool)
+  const routeSource = new ol.source.Vector();
+  function routeStyle(feature) {
+    const t = getTheme();
+    const role = feature.get('role');
+    if (role === 'line') {
+      return [
+        new ol.style.Style({ stroke: new ol.style.Stroke({ color: t.surface, width: 5 }) }),
+        new ol.style.Style({ stroke: new ol.style.Stroke({ color: t.travel, width: 2.5, lineDash: feature.get('flown') ? undefined : [6, 6] }) }),
+      ];
+    }
+    if (role === 'plane') {
+      return new ol.style.Style({
+        text: new ol.style.Text({
+          text: '✈', font: '22px system-ui, "Segoe UI Symbol", sans-serif', rotation: ((feature.get('track') || 90) - 90) * Math.PI / 180,
+          fill: new ol.style.Fill({ color: t.travel }), stroke: new ol.style.Stroke({ color: t.surface, width: 3 }),
+        }),
+        zIndex: 2,
+      });
+    }
+    return new ol.style.Style({ // an airport at either end
+      image: new ol.style.Circle({ radius: 5, fill: new ol.style.Fill({ color: t.travel }), stroke: new ol.style.Stroke({ color: t.surface, width: 2 }) }),
+      text: new ol.style.Text({
+        text: feature.get('label'), font: '600 13px system-ui, -apple-system, "Segoe UI", sans-serif', offsetY: -15,
+        fill: new ol.style.Fill({ color: t.ink }), stroke: new ol.style.Stroke({ color: t.surface, width: 4 }),
+      }),
+      zIndex: 1,
+    });
+  }
+  const route = new ol.layer.Vector({ ...LIVE, source: routeSource, style: routeStyle, zIndex: 29 });
+
+  // planes heard near the open airport (Flights tool, live map extras): gold, turned to their heading
+  const planeSource = new ol.source.Vector();
+  const planeStyles = new Map();
+  function planeStyle(feature) {
+    const heading = Math.round((feature.get('track') ?? 90) / 5) * 5;
+    const key = `${heading}|${feature.get('onGround')}`;
+    if (!planeStyles.has(key)) {
+      const t = getTheme();
+      planeStyles.set(key, new ol.style.Style({
+        text: new ol.style.Text({
+          text: '✈', font: '16px system-ui, "Segoe UI Symbol", sans-serif', rotation: ((heading - 90) * Math.PI) / 180,
+          fill: new ol.style.Fill({ color: feature.get('onGround') ? withAlpha(t.ink, 0.55) : t.travel }),
+          stroke: new ol.style.Stroke({ color: t.surface, width: 3 }),
+        }),
+      }));
+    }
+    return planeStyles.get(key);
+  }
+  const planes = new ol.layer.Vector({ ...LIVE, source: planeSource, style: planeStyle, zIndex: 28 });
+
+  /** A lon/lat path as line pieces, split where it crosses the 180° meridian so it doesn't streak across the map. */
+  function splitAtAntimeridian(path) {
+    const pieces = [[]];
+    for (let i = 0; i < path.length; i++) {
+      const [lon, lat] = path[i];
+      const prev = path[i - 1];
+      if (prev && Math.abs(lon - prev[0]) > 180) {
+        const edge = prev[0] > 0 ? 180 : -180;
+        const span = 360 - Math.abs(lon - prev[0]);
+        const crossLat = prev[1] + (lat - prev[1]) * ((180 - Math.abs(prev[0])) / span);
+        pieces.at(-1).push([edge, crossLat]);
+        pieces.push([[-edge, crossLat]]);
+      }
+      pieces.at(-1).push([lon, lat]);
+    }
+    return pieces.filter((p) => p.length > 1).map((p) => p.map((c) => ol.proj.fromLonLat(c, EQUAL_EARTH)));
+  }
+
   function index(source) {
     for (const feature of source.getFeatures()) {
       byCode.set(feature.get('code'), feature); // the 1:50m feature replaces the 1:110m one
@@ -278,7 +347,7 @@ export function createBasemap(getTheme) {
   }
 
   return {
-    layers: [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, pin],
+    layers: [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, planes, route, pin],
     detailReady,
 
     /** Loads the world-view shapes (awaited) and starts loading the detailed ones in the background. */
@@ -508,6 +577,51 @@ export function createBasemap(getTheme) {
     /** The codes of the chosen states or regions, for the globe. */
     selectedPlaceCodes: () => selectedPlaces.map((f) => f.get('code')),
 
+    /**
+     * Draws a flight, or clears it with null: { flown: [[lon, lat]...], ahead: [[lon, lat]...], ends: [{ lonLat,
+     * label }], plane: { lonLat, track } | null }. The part flown is solid, the rest dashed.
+     */
+    setRoute(flight) {
+      routeSource.clear(true);
+      if (!flight) {
+        return;
+      }
+      for (const [path, flown] of [[flight.flown, true], [flight.ahead, false]]) {
+        if (path?.length > 1) {
+          routeSource.addFeature(new ol.Feature({ geometry: new ol.geom.MultiLineString(splitAtAntimeridian(path)), role: 'line', flown }));
+        }
+      }
+      for (const end of flight.ends) {
+        routeSource.addFeature(new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat(end.lonLat, EQUAL_EARTH)), role: 'end', label: end.label }));
+      }
+      if (flight.plane) {
+        routeSource.addFeature(new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat(flight.plane.lonLat, EQUAL_EARTH)), role: 'plane', track: flight.plane.track }));
+      }
+    },
+
+    /** Planes near the open airport: [{ callsign, position: { lon, lat, track, onGround } }], or [] to clear. */
+    setPlanes(list) {
+      planeSource.clear(true);
+      planeSource.addFeatures((list || []).map((p) => new ol.Feature({
+        geometry: new ol.geom.Point(ol.proj.fromLonLat([p.position.lon, p.position.lat], EQUAL_EARTH)),
+        callsign: p.callsign, track: p.position.track, onGround: p.position.onGround,
+      })));
+    },
+
+    /** The callsign of the plane drawn at a pixel of the flat map, if any (only a handful are drawn, so a pixel test is cheap). */
+    planeAtPixel(olMap, pixel) {
+      const hit = olMap.forEachFeatureAtPixel(pixel, (f) => f, { layerFilter: (l) => l === planes, hitTolerance: 6 });
+      return hit?.get('callsign') || null;
+    },
+
+    /** Fits the view to a lon/lat path (a flight's route). */
+    fitPath(view, path, padding, { animate = true } = {}) {
+      const coords = splitAtAntimeridian(path).flat();
+      if (coords.length) {
+        view.fit(ol.extent.boundingExtent(coords), { padding, maxZoom: 7, ...(animate ? { duration: 700 } : {}) });
+      }
+    },
+
     /** Drops a labelled pin, e.g. on a city or mountain found with the search box. */
     setPin(lonLat, label) {
       pinSource.clear(true);
@@ -554,7 +668,8 @@ export function createBasemap(getTheme) {
     applyTheme() {
       fixed = buildFixedStyles(getTheme());
       countryStyles = new Map();
-      for (const layer of [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, pin]) {
+      planeStyles.clear();
+      for (const layer of [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, planes, route, pin]) {
         layer.changed();
       }
     },
