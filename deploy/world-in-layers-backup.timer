@@ -1,0 +1,13 @@
+# Runs world-in-layers-backup.service every night (at a random time in the hour after 3 AM).
+#   sudo systemctl enable --now world-in-layers-backup.timer
+
+[Unit]
+Description=Nightly World in Layers database backup
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target

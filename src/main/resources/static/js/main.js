@@ -2013,7 +2013,17 @@ async function start() {
     $('loading').textContent = `The map couldn't load country shapes: ${shapes.reason.message}`;
   }
   if (state.mode === '3d') {
-    setMode('3d');
+    const linkView = linkHasView ? { ...state.view } : null;
+    setMode('3d').then(() => {
+      // a globe link zoomed in past the flat map's deepest zoom (an airport close-up, say): the flat map
+      // clamped it, so look at the link's own scale on the globe
+      if (linkView && linkView.zoom > view.getMaxZoom()) {
+        const resolution = view.getResolutionForZoom(linkView.zoom);
+        const { dx, dy } = visibleCenterPixel();
+        const [x, y] = linkView.center;
+        globe.lookAt(ol.proj.toLonLat([x + dx * resolution, y - dy * resolution], projection), resolution);
+      }
+    });
   }
 
   descriptors = layers.status === 'fulfilled' ? layers.value : [];

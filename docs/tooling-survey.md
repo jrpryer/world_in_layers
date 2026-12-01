@@ -640,3 +640,41 @@ timeline shows what was going on then, and "now" means the last 12 months (fires
   January 1978"); the user found them redundant, as the borders follow the year shown. The note line now
   only explains a greyed-out timeline, and folds away when empty, which saves a row on a phone. CShapes is
   still credited in the attribution line.
+
+### D24. OpenStreetMap from state scale, through this server (2026-12-01)
+
+The user found the globe's mid zoom ugly: Natural Earth's world-scale shapes, coarse at state and county
+scale, plus a hillshade "texture" that added nothing without 3D tilt. The close-up detail also never
+loaded in one browser (Dia; Firefox was fine).
+
+- **Tiles through the app:** `MapTiles` + `MapTilesController` serve `/tiles/planet/{z}/{x}/{y}.pbf` and
+  `/tiles/fonts/{stack}/{range}.pbf` from OpenFreeMap.
+  - The current weekly build is read from its TileJSON, rechecked hourly.
+  - A 64 MB in-memory cache; browsers may keep tiles for a day. Tiles are gzip-compressed (85 KB → 53 KB).
+  - Empty tiles answer 204, and failures 503 with no-store.
+  - The browser only talks to this site, as with flags and summaries. `tiles.offline` is the test flag.
+- **No hillshade:** the terrain source and layer are gone.
+- **OSM takes over at `BASE_ZOOM` (6, about state scale),** fading between 5.5 and 6.5:
+  - **In:** OSM water on a land-coloured background (accurate coastlines), OSM country (admin 2) and state
+    (admin 4, dashed) borders, roads by importance (motorways from 5.5, primary 7, secondary 8.5, minor
+    11), and place names (cities from 5.5, towns 8, villages and suburbs 11.5).
+  - **Out:** Natural Earth's land fill and borders. A shading layer (e.g. Population) keeps 35%.
+  - **Faint:** selection and hover outlines fade to 30%; they still say what's picked.
+- **Unchanged:** the airport-scale detail from `DETAIL_ZOOM` (9): every road, buildings from 13, runways,
+  taxiways, aprons, gate numbers from 15.
+- **Airport names** (OSM's `aerodrome_label`) show only while the Airports layer is on. Runways and
+  taxiways stay as map detail.
+- **Roads are neutral grey:** gold stays for travel data (airports, routes).
+- **3D links keep their zoom:** a link zoomed in past the flat map's deepest zoom used to come back
+  clamped to it; the globe now looks at the link's own scale.
+
+### D25. The local time, simply (2026-12-01)
+
+The user found D22's bold "Local time in Paris 09:02 AM standard time" line too busy. Now:
+- **Just the clock** ("01:40 PM") in cyan (`--clock`: #22d3ee dark, #0e7490 light), with no label.
+- **Where:** at the right of the card's header row (code, Wikipedia), which had room. On an airport card,
+  whose header row is full, it goes at the end of the country and city row.
+- **Which time:** the picked place's (a city, or a one-zone region); otherwise a one-zone country's.
+  Countries across several zones show none.
+- **What it is** goes on hover: "Local time in Paris (standard time; daylight saving isn't applied)".
+- **Time zone lines** are unchanged.

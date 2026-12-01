@@ -1,0 +1,38 @@
+# World in Layers as a systemd service. Install (see DEPLOY.md):
+#   sudo install -m 644 deploy/world-in-layers.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now world-in-layers
+
+[Unit]
+Description=World in Layers (interactive world map)
+Documentation=file:///opt/world-in-layers/DEPLOY.md
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=world-in-layers
+Group=world-in-layers
+WorkingDirectory=/opt/world-in-layers
+# DATABASE_URL, DATABASE_USER, DATABASE_PASSWORD, PORT, SERVER_ADDRESS (see deploy/env.example)
+EnvironmentFile=/etc/world-in-layers/env
+# The map's data lives in the jar and in memory; 768 MB of heap is plenty.
+ExecStart=/usr/lib/jvm/java-21-openjdk/bin/java -Xmx768m -XX:+ExitOnOutOfMemoryError -jar /opt/world-in-layers/app.jar
+# Spring Boot exits 143 on SIGTERM; that's a clean stop
+SuccessExitStatus=143
+Restart=on-failure
+RestartSec=5
+
+# Hardening: it only needs to read its jar, talk to PostgreSQL and the internet, and write to /tmp.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

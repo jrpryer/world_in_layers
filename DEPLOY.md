@@ -1,0 +1,231 @@
+# Deploying World in Layers on an Arch Linux server
+
+The whole app is one Java program (a Spring Boot jar, with every map file inside it) plus a PostgreSQL
+database with PostGIS. On the server it looks like this:
+
+```
+visitors ──HTTPS──▶ Caddy (:443, certificates automatic) ──▶ the app (127.0.0.1:8080) ──▶ PostgreSQL (localhost)
+                                                                │
+                                                                └── fetches news, quakes, weather, flights... (HTTPS out)
+```
+
+Everything server-side lives in [`deploy/`](deploy/):
+
+| File | What it's for |
+|---|---|
+| `sql/01-create-database.sql` | One-time: the app's database role, the database and PostGIS |
+| `sql/02-reset-database.sql` | Build the database anew (deletes everything in it) |
+| `sql/03-check-database.sql` | Health report: versions, migrations applied, news collected |
+| `world-in-layers.service` | Runs the app under systemd, as its own unprivileged user |
+| `env.example` | The app's settings (database login, port) |
+| `deploy.sh` | Pull, build, install, restart, check, and roll back if it fails |
+| `world-in-layers-backup.service` / `.timer` | Nightly database backup, the last 14 kept |
+| `Caddyfile.example` | HTTPS in front of the app |
+
+The tables aren't in these scripts: the app creates and upgrades them itself on start-up (Flyway,
+`src/main/resources/db/migration`), so a new version that changes the schema needs no manual step.
+
+## What you need
+
+- An Arch Linux server with about **1 GB of free memory** and outbound internet access (the app collects
+  news and live data itself).
+- A **domain name** whose DNS points at the server, for HTTPS.
+- SSH access with `sudo`.
+
+## One-time setup
+
+Run these on the server.
+
+### 1. Install the packages
+
+```bash
+sudo pacman -Syu --needed jdk21-openjdk postgresql postgis git caddy
+```
+
+### 2. Start PostgreSQL
+
+```bash
+sudo -iu postgres initdb -D /var/lib/postgres/data --locale=C.UTF-8 --encoding=UTF8 --data-checksums \
+     --auth-local=peer --auth-host=scram-sha-256
+sudo systemctl enable --now postgresql
+```
+
+PostgreSQL only listens on `localhost`; leave it that way.
+
+### 3. Get the code
+
+```bash
+git clone git@github.com:jrpryer/world_in_layers.git ~/world_in_layers
+cd ~/world_in_layers
+```
+
+(If the repository is private, add the server's SSH key to GitHub first, or clone over HTTPS with a token.)
+
+### 4. Create the database
+
+```bash
+sudo -u postgres psql -f deploy/sql/01-create-database.sql
+```
+
+It asks you to choose the app's database password. Keep it for the next step.
+
+### 5. Create the app's user, folder and settings
+
+```bash
+sudo useradd --system --home-dir /opt/world-in-layers --shell /usr/bin/nologin world-in-layers
+sudo install -d -m 755 -o root -g root /opt/world-in-layers
+sudo install -d -m 755 /etc/world-in-layers
+sudo install -m 600 deploy/env.example /etc/world-in-layers/env
+sudo nano /etc/world-in-layers/env        # put the password from step 4 in DATABASE_PASSWORD
+```
+
+### 6. Install the service, build and start
+
+```bash
+sudo install -m 644 deploy/world-in-layers.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable world-in-layers
+./deploy/deploy.sh
+```
+
+`deploy.sh` builds the jar (the first build downloads Maven and the libraries, a few minutes), installs it
+in `/opt/world-in-layers/app.jar`, starts the service and waits for it to report healthy. On its first
+start the app creates its tables, and within a minute it begins collecting news.
+
+### 7. HTTPS
+
+```bash
+sudo cp deploy/Caddyfile.example /etc/caddy/Caddyfile
+sudo nano /etc/caddy/Caddyfile            # replace map.example.com with your domain
+sudo systemctl enable --now caddy
+```
+
+Caddy fetches the certificate itself; the site is up at `https://your-domain` within a minute.
+
+### 8. Firewall
+
+Only SSH and the web ports need to be open. With `ufw`:
+
+```bash
+sudo pacman -S --needed ufw
+sudo ufw allow ssh && sudo ufw allow http && sudo ufw allow https
+sudo ufw enable && sudo systemctl enable --now ufw
+```
+
+### 9. Nightly backups
+
+```bash
+sudo install -d -m 700 -o postgres -g postgres /var/backups/world-in-layers
+sudo install -m 644 deploy/world-in-layers-backup.service deploy/world-in-layers-backup.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now world-in-layers-backup.timer
+```
+
+## Updating
+
+Push from your development machine (after the tests pass there), then on the server:
+
+```bash
+cd ~/world_in_layers && ./deploy/deploy.sh
+```
+
+It pulls, builds, swaps the jar, restarts and waits for the health check. If the new version doesn't come up
+within two minutes it prints the log and puts the previous jar back. Schema changes are applied on start by
+the app itself.
+
+## The database
+
+**Check it** (as the app's role; it asks for the password):
+
+```bash
+psql -h localhost -U world_in_layers -d world_in_layers -f deploy/sql/03-check-database.sql
+```
+
+**Build it anew** (deletes all collected news, hidden stories and overrides):
+
+```bash
+sudo systemctl stop world-in-layers
+sudo -u postgres psql -v confirm=yes -f deploy/sql/02-reset-database.sql
+sudo systemctl start world-in-layers          # recreates the tables
+```
+
+**Backups** are in `/var/backups/world-in-layers` (one a night, 14 kept). To restore one:
+
+```bash
+sudo systemctl stop world-in-layers
+sudo -u postgres psql -v confirm=yes -f deploy/sql/02-reset-database.sql
+sudo -u postgres pg_restore --no-owner --role=world_in_layers -d world_in_layers \
+     /var/backups/world-in-layers/world_in_layers-YYYYMMDD-HHMM.dump
+sudo systemctl start world-in-layers
+```
+
+A backup now, by hand: `sudo systemctl start world-in-layers-backup`.
+
+**Bringing your development data across** (optional; a fresh server collects its own news within hours, so
+this only matters for stories you've hidden or promoted). On your development machine:
+
+```powershell
+pg_dump -h localhost -U world_in_layers -d world_in_layers --data-only --table=story --table=hidden_item -f wil-data.sql
+scp wil-data.sql you@your-server:
+```
+
+Then on the server, after the app has started once (so the tables exist):
+
+```bash
+sudo systemctl stop world-in-layers
+psql -h localhost -U world_in_layers -d world_in_layers -c 'TRUNCATE story, hidden_item'
+psql -h localhost -U world_in_layers -d world_in_layers -f ~/wil-data.sql
+sudo systemctl start world-in-layers
+```
+
+## Admin tools (hiding stories, promoting and demoting)
+
+The admin tools have no login by design, so they never run on the server. Run them on your own computer
+against the server's database, through an SSH tunnel:
+
+```powershell
+ssh -N -L 15432:localhost:5432 you@your-server
+```
+
+and in a second terminal, from your checkout:
+
+```powershell
+$env:SPRING_DATASOURCE_URL = 'jdbc:postgresql://localhost:15432/world_in_layers'
+$env:SPRING_DATASOURCE_PASSWORD = '<the server app password>'
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=admin"
+```
+
+Then open `http://127.0.0.1:8090/admin/`. (The `SPRING_DATASOURCE_*` names matter: they override the local
+password in `config/application.properties`.) The public site picks up every change within 30 seconds.
+
+## When something's wrong
+
+| Look at | Command |
+|---|---|
+| Is it running? | `systemctl status world-in-layers` |
+| Its log, live | `journalctl -u world-in-layers -f` |
+| Its health | `curl -s http://127.0.0.1:8080/actuator/health` |
+| Caddy and certificates | `journalctl -u caddy -n 50` |
+| The database | `deploy/sql/03-check-database.sql` (above) |
+
+- **"password authentication failed"**: the password in `/etc/world-in-layers/env` doesn't match the role's.
+  Set it again with `sudo -u postgres psql -c '\password world_in_layers'`, update the file, restart.
+- **"extension postgis is not available"**: install the `postgis` package, then run
+  `deploy/sql/01-create-database.sql` again (it's safe to re-run).
+- **After a `pacman -Syu` with a new PostgreSQL major version**, the server won't start until the data is
+  upgraded with `pg_upgrade` (see the Arch wiki's PostgreSQL page). To upgrade on your own schedule, add
+  `IgnorePkg = postgresql postgresql-libs postgis` to `/etc/pacman.conf` and lift it when you're ready.
+- **Some layers say "Couldn't load"**: an outside source is down or slow; the app keeps the last good copy
+  and tries again on its own. The log names the source.
+
+## Good to know
+
+- **Non-commercial use only.** Two data sources require it: the historical borders (CShapes 2.0, CC BY-NC-SA)
+  and the volcano data (Smithsonian GVP). The site credits every source on the map.
+- **No API keys or accounts** are needed: every outside source the app uses is free and open.
+- **Map tiles** for the globe's close-up (OpenStreetMap, via OpenFreeMap) are fetched by the server and cached
+  in memory (64 MB), so visitors' browsers only ever talk to your site.
+- **Memory:** the service caps the Java heap at 768 MB (`-Xmx768m` in the service file); raise it there if
+  the log shows out-of-memory errors.
+- **Port:** the app listens on `127.0.0.1:8080`. To change it, set `PORT` in `/etc/world-in-layers/env` and the
+  address in the Caddyfile.

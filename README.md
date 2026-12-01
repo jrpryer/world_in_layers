@@ -30,6 +30,11 @@ Run the tests (they use the `world_in_layers_test` database and never touch the 
 | `news.rss.interval` | `PT15M` | How often to read the RSS feeds |
 | `currency.rates.offline` | `false` | Never fetch exchange rates (the tests set this) |
 
+## Deploying
+
+To run it on a Linux server (Arch: PostgreSQL + PostGIS, systemd, HTTPS through Caddy, nightly backups),
+follow [DEPLOY.md](DEPLOY.md). The server files and database scripts are in [`deploy/`](deploy/).
+
 ## Admin mode (QA tools)
 
 The QA tools run as a **separate instance of the app on your own computer**, with no login:

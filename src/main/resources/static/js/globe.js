@@ -25,50 +25,67 @@ const TILE_SIZE = 512;
 const MAX_ZOOM = 17;
 
 /**
- * Close-up detail for the globe, shown only when zoomed in (so the world view stays as it was):
- *  - OpenStreetMap data as vector tiles from OpenFreeMap (free, no key; OpenMapTiles schema): water, roads,
- *    buildings, and airports' runways, taxiways, aprons and gate numbers;
- *  - hillshaded terrain from the open Terrain Tiles on AWS (Mapzen's Terrarium format).
- * The flat Equal Earth map can't place street-level tiles, so it hands over to the globe past its own
- * deepest zoom (see main.js).
+ * Real map data when zoomed in. Natural Earth's world-scale shapes (1:50m countries, 1:10m states) are right
+ * for the whole world but far too coarse at state or city scale: coastlines a few kilometres out, a state
+ * outline cutting across a bay. So from BASE_ZOOM (about state scale) the globe switches to OpenStreetMap
+ * data: OSM's water on a land-coloured background (accurate coastlines), OSM country and state borders, main
+ * roads and place names. Natural Earth's land fill and borders fade out as these fade in; its selection
+ * outlines and fills fade to a faint hint (they still say what's picked). From DETAIL_ZOOM come the
+ * airport-scale extras: every road, buildings, runways, taxiways, aprons and gate numbers.
+ *
+ * The tiles (OpenMapTiles schema) and label fonts come from OpenFreeMap through this app's own server
+ * (/tiles/..., MapTiles.java), so the browser only ever talks to this site. The flat Equal Earth map can't
+ * place street-level tiles, so it hands over to the globe past its own deepest zoom (see main.js).
  */
+const BASE_ZOOM = 6;
 const DETAIL_ZOOM = 9;
-const OPENFREEMAP = 'https://tiles.openfreemap.org/planet';
-const OPENFREEMAP_GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';
-const TERRAIN_TILES = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
-export const DETAIL_ATTRIBUTION = 'Close-up map: © OpenStreetMap contributors, OpenFreeMap · Terrain: Mapzen, AWS Open Data';
+const TILES = `${window.location.origin}/tiles/planet/{z}/{x}/{y}.pbf`;
+const GLYPHS = `${window.location.origin}/tiles/fonts/{fontstack}/{range}.pbf`;
+export const DETAIL_ATTRIBUTION = 'Close-up map: © OpenStreetMap contributors, OpenFreeMap';
 
-/**
- * Close in, the world-scale shapes (Natural Earth's 1:50m coastlines and borders) are too coarse: a coastline
- * can run through an airport. So as the close-up appears, the sea becomes OpenStreetMap's water on a land-
- * coloured background, the world's land fill fades out, and its outlines fade to a faint hint.
- */
-const WORLD_FADE = ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM - 0.5, 1, DETAIL_ZOOM + 0.5, 0];
-const OUTLINE_FADE = ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM, 1, DETAIL_ZOOM + 2, 0.2];
+/** Opacity steps around BASE_ZOOM: Natural Earth out, OpenStreetMap in. */
+const fade = (from, to) => ['interpolate', ['linear'], ['zoom'], BASE_ZOOM - 0.5, from, BASE_ZOOM + 0.5, to];
+const WORLD_FADE = fade(1, 0); // Natural Earth's land fill and borders
+const WORLD_FADE_SHADED = fade(1, 0.35); // ...but a shading layer (e.g. Population) stays readable
+const OSM_FADE = fade(0, 1);
+/** Selection outlines and fills (Natural Earth shapes): full at world scale, a faint hint once OSM is in. */
+const HINT = (strength) => ['interpolate', ['linear'], ['zoom'], BASE_ZOOM, strength, BASE_ZOOM + 2, strength * 0.3];
 
 function oceanColor(t) {
-  return ['interpolate', ['linear'], ['zoom'], DETAIL_ZOOM - 0.5, t.ocean, DETAIL_ZOOM + 0.5, t.land];
+  return fade(t.ocean, t.land); // the sea itself is drawn by OSM's water from then on
 }
 
-/** The close-up layers, drawn over the land fill and under the borders and everything else. */
+/** The OpenStreetMap layers, drawn over the land fill and under the selections, data layers and everything else. */
 function detailLayers(t) {
   const is = (cls) => ['==', ['get', 'class'], cls];
   const any = (...classes) => ['in', ['get', 'class'], ['literal', classes]];
   const polygon = ['==', ['geometry-type'], 'Polygon'];
   const line = ['==', ['geometry-type'], 'LineString'];
+  const road = (id, classes, minzoom, color, width) => ({
+    id, type: 'line', source: 'openfreemap', 'source-layer': 'transportation', minzoom,
+    filter: ['all', line, any(...classes)],
+    layout: { 'line-cap': 'round', 'line-join': 'round' },
+    paint: { 'line-color': color, 'line-width': width, 'line-opacity': OSM_FADE },
+  });
+  const border = (id, level, minzoom, paint) => ({
+    id, type: 'line', source: 'openfreemap', 'source-layer': 'boundary', minzoom,
+    filter: ['all', ['==', ['get', 'admin_level'], level], ['!=', ['get', 'maritime'], 1]],
+    layout: { 'line-join': 'round' },
+    paint: { ...paint, 'line-opacity': OSM_FADE },
+  });
   return [
-    { id: 'detail-hillshade', type: 'hillshade', source: 'terrain', minzoom: 6,
-      paint: { 'hillshade-exaggeration': 0.35, 'hillshade-shadow-color': withAlpha('#000000', 0.45), 'hillshade-highlight-color': withAlpha('#ffffff', 0.18), 'hillshade-accent-color': withAlpha('#000000', 0.2) } },
-    // from a little before the close-up, so the sea is already there as the background turns land-coloured
-    { id: 'detail-water', type: 'fill', source: 'openfreemap', 'source-layer': 'water', minzoom: DETAIL_ZOOM - 1, paint: { 'fill-color': t.ocean } },
+    // water from a little before the switch, so the sea is there as the background turns land-coloured
+    { id: 'detail-water', type: 'fill', source: 'openfreemap', 'source-layer': 'water', minzoom: BASE_ZOOM - 1, paint: { 'fill-color': t.ocean } },
     { id: 'detail-aeroway-area', type: 'fill', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
       filter: ['all', polygon, any('aerodrome', 'apron')],
       paint: { 'fill-color': withAlpha(t.ink, 0.06), 'fill-outline-color': withAlpha(t.ink, 0.15) } },
-    { id: 'detail-roads', type: 'line', source: 'openfreemap', 'source-layer': 'transportation', minzoom: DETAIL_ZOOM,
-      filter: ['all', line, ['!', any('rail', 'transit', 'ferry', 'path', 'track')]],
-      paint: { 'line-color': withAlpha(t.ink, 0.22), 'line-width': ['interpolate', ['linear'], ['zoom'], 9, 0.4, 14, 1.5, 17, 4] } },
     { id: 'detail-buildings', type: 'fill', source: 'openfreemap', 'source-layer': 'building', minzoom: 13,
       paint: { 'fill-color': withAlpha(t.ink, 0.16), 'fill-outline-color': withAlpha(t.ink, 0.3) } },
+    // roads: the big ones first, smaller ones as you zoom in
+    road('detail-roads-minor', ['minor', 'service'], 11, withAlpha(t.ink, 0.14), ['interpolate', ['linear'], ['zoom'], 11, 0.4, 16, 3]),
+    road('detail-roads-secondary', ['secondary', 'tertiary'], 8.5, withAlpha(t.ink, 0.2), ['interpolate', ['linear'], ['zoom'], 8.5, 0.4, 16, 4]),
+    road('detail-roads-primary', ['primary'], 7, withAlpha(t.ink, 0.26), ['interpolate', ['linear'], ['zoom'], 7, 0.5, 16, 5]),
+    road('detail-roads-major', ['motorway', 'trunk'], BASE_ZOOM - 0.5, withAlpha(t.ink, 0.36), ['interpolate', ['linear'], ['zoom'], 5.5, 0.6, 16, 6]),
     { id: 'detail-runway-area', type: 'fill', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
       filter: ['all', polygon, any('runway', 'helipad')], paint: { 'fill-color': withAlpha(t.ink, 0.45) } },
     { id: 'detail-taxiway', type: 'line', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
@@ -77,13 +94,27 @@ function detailLayers(t) {
     { id: 'detail-runway', type: 'line', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: DETAIL_ZOOM,
       filter: ['all', line, is('runway')],
       paint: { 'line-color': withAlpha(t.ink, 0.55), 'line-width': ['interpolate', ['exponential', 2], ['zoom'], 9, 1, 13, 6, 17, 60] } },
+    // OSM's borders take over from Natural Earth's: states dashed, countries solid
+    border('detail-border-state', 4, BASE_ZOOM - 0.5, { 'line-color': t.border, 'line-width': 0.8, 'line-dasharray': [4, 3] }),
+    border('detail-border-country', 2, BASE_ZOOM - 0.5, { 'line-color': t.border, 'line-width': 1.2 }),
   ];
 }
 
-/** Labels for the close-up: runway ends and gate numbers, drawn on top. */
+/** Labels: place names from the switch on, then runway ends and gate numbers close in. Drawn on top. */
 function detailLabels(t) {
   const halo = { 'text-color': t.ink, 'text-halo-color': t.surface, 'text-halo-width': 1.5 };
+  const name = ['coalesce', ['get', 'name:en'], ['get', 'name']];
+  const place = (id, classes, minzoom, size, font = 'Noto Sans Regular') => ({
+    id, type: 'symbol', source: 'openfreemap', 'source-layer': 'place', minzoom,
+    filter: ['in', ['get', 'class'], ['literal', classes]],
+    layout: { 'text-field': name, 'text-font': [font], 'text-size': size, 'symbol-sort-key': ['coalesce', ['get', 'rank'], 99],
+      'text-max-width': 8 },
+    paint: { ...halo, 'text-opacity': OSM_FADE },
+  });
   return [
+    place('detail-place-village', ['village', 'suburb'], 11.5, 11),
+    place('detail-place-town', ['town'], 8, 12),
+    place('detail-place-city', ['city'], BASE_ZOOM - 0.5, ['interpolate', ['linear'], ['zoom'], 6, 12, 12, 16], 'Noto Sans Bold'),
     { id: 'detail-runway-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aeroway', minzoom: 12,
       filter: ['all', ['==', ['get', 'class'], 'runway'], ['has', 'ref']],
       layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'symbol-placement': 'line', 'text-max-angle': 30 },
@@ -93,13 +124,15 @@ function detailLabels(t) {
       layout: { 'text-field': ['get', 'ref'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 },
       paint: { ...halo, 'text-color': t.travel } },
     { id: 'detail-airport-label', type: 'symbol', source: 'openfreemap', 'source-layer': 'aerodrome_label', minzoom: DETAIL_ZOOM, maxzoom: 14,
-      layout: { 'text-field': ['coalesce', ['get', 'name:en'], ['get', 'name']], 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2] },
+      layout: { 'text-field': name, 'text-font': ['Noto Sans Regular'], 'text-size': 12, 'text-offset': [0, 1.2] },
       paint: halo },
   ];
 }
 const FLY_MS = 1100;
 const NOTHING = ['==', ['get', 'code'], '\u0000']; // a filter no feature matches
 const HOVERED = ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]; // shown only for the hovered shape
+/** The hover outline (Natural Earth shapes): full at world scale, a faint hint once OpenStreetMap's borders are in. */
+const HOVER_HINT = ['interpolate', ['linear'], ['zoom'], BASE_ZOOM, HOVERED, BASE_ZOOM + 2, ['*', 0.3, HOVERED]];
 const KIND_ORDER = ['AREAS', 'LINES', 'POINTS']; // drawn bottom to top, as on the flat map
 
 const absolute = (path) => new URL(path, window.location.href).href;
@@ -279,11 +312,10 @@ export function createGlobe({
       version: 8,
       projection: { type: 'globe' },
       sky: { 'atmosphere-blend': 0 },
-      glyphs: OPENFREEMAP_GLYPHS, // fonts for the close-up's labels (runways, gates)
+      glyphs: GLYPHS, // fonts for the labels (places, runways, gates), through this site's /tiles/fonts
       sources: {
-        // close-up detail, fetched only once zoomed in far enough for a layer that uses it
-        openfreemap: { type: 'vector', url: OPENFREEMAP },
-        terrain: { type: 'raster-dem', tiles: [TERRAIN_TILES], encoding: 'terrarium', tileSize: 256, maxzoom: 15 },
+        // OpenStreetMap, through this site's /tiles: fetched only once zoomed in far enough for a layer that uses it
+        openfreemap: { type: 'vector', tiles: [TILES], minzoom: 0, maxzoom: 14 },
         // promoteId: hover outlines use per-feature state, which (unlike changing a filter) doesn't make
         // MapLibre cut the whole file into tiles again on every mouse move
         countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0.3, promoteId: 'code' },
@@ -302,21 +334,21 @@ export function createGlobe({
         { id: 'graticule', type: 'line', source: 'graticule', paint: { 'line-color': t.graticule, 'line-width': 1 } },
         { id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-color': t.land, 'fill-opacity': WORLD_FADE } },
         ...detailLayers(t),
-        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75, 'line-opacity': OUTLINE_FADE } },
+        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75, 'line-opacity': WORLD_FADE } },
         // with the timeline in the past, that year's borders replace today's lines
         { id: 'history-border', type: 'line', source: 'history', layout: { visibility: 'none' }, paint: { 'line-color': t.border, 'line-width': 0.9 } },
         // time-zone layers go in here when first switched on (see ensureTimezones)
         { id: 'timezones-anchor', type: 'background', layout: { visibility: 'none' } },
         // subdivision layers go in here when they're first needed (see ensureSubdivisions)
         { id: 'subdivisions-anchor', type: 'background', layout: { visibility: 'none' } },
-        { id: 'country-hover', type: 'line', source: 'countries', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
+        { id: 'country-hover', type: 'line', source: 'countries', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT } },
         // the selected country's outline in the hover style, while a place inside it is picked
-        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': OUTLINE_FADE } },
+        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HINT(1) } },
         // a surface-coloured halo under the outline keeps it visible on both light and dark fills
-        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5, 'line-opacity': OUTLINE_FADE } },
-        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5, 'line-opacity': OUTLINE_FADE } },
+        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5, 'line-opacity': HINT(1) } },
+        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5, 'line-opacity': HINT(1) } },
         { id: 'history-fill', type: 'fill', source: 'history-areas', layout: { visibility: 'none' }, paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } },
-        { id: 'history-hover', type: 'line', source: 'history-areas', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
+        { id: 'history-hover', type: 'line', source: 'history-areas', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT } },
         { id: 'history-selected-halo', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
         { id: 'history-selected', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5 } },
         // data layers are inserted under these, so areas < lines < points whatever order they're switched on
@@ -346,14 +378,14 @@ export function createGlobe({
     map.addLayer({ id: 'subdivision-fill', type: 'fill', source: 'subdivisions', paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
     map.addLayer({
       id: 'subdivision-line', type: 'line', source: 'subdivisions',
-      paint: { 'line-color': t.border, 'line-width': 0.6, 'line-dasharray': [5, 5] },
+      paint: { 'line-color': t.border, 'line-width': 0.6, 'line-dasharray': [5, 5], 'line-opacity': WORLD_FADE },
     }, before);
     // a chosen state or region (several pieces for a group like Scotland): one translucent area
-    map.addLayer({ id: 'place-fill', type: 'fill', source: 'subdivisions', filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28) } }, before);
-    map.addLayer({ id: 'place-line', type: 'line', source: 'subdivisions', filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6 } }, before);
+    map.addLayer({ id: 'place-fill', type: 'fill', source: 'subdivisions', filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28), 'fill-opacity': HINT(1) } }, before);
+    map.addLayer({ id: 'place-line', type: 'line', source: 'subdivisions', filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6, 'line-opacity': HINT(1) } }, before);
     map.addLayer({
       id: 'subdivision-hover', type: 'line', source: 'subdivisions',
-      paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED },
+      paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT },
     }, 'country-selected-halo');
   }
 
@@ -429,6 +461,8 @@ export function createGlobe({
 
     const base = getBase();
     setVisibility('graticule', base.grid);
+    // OpenStreetMap's airport names belong to the Airports layer: shown only while it's switched on
+    setVisibility('detail-airport-label', getLayers().some((l) => l.descriptor.id === 'airports'));
     const history = getHistory?.() || null;
     if (history !== historyShown) {
       historyShown = history;
@@ -605,6 +639,7 @@ export function createGlobe({
       }
     }
     map.setPaintProperty('country-fill', 'fill-color', pairs.length ? ['match', ['get', 'iso'], ...pairs, t.land] : t.land);
+    map.setPaintProperty('country-fill', 'fill-opacity', pairs.length ? WORLD_FADE_SHADED : WORLD_FADE);
   }
 
   function syncPadding(animate) {

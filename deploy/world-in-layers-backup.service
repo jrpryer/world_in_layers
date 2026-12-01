@@ -1,0 +1,13 @@
+# A nightly database backup, run by world-in-layers-backup.timer. Keeps the last 14 in
+# /var/backups/world-in-layers. Restore one with pg_restore (see DEPLOY.md, "Backups").
+
+[Unit]
+Description=Back up the World in Layers database
+After=postgresql.service
+Requires=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+Group=postgres
+ExecStart=/bin/sh -c 'pg_dump -Fc -d world_in_layers -f /var/backups/world-in-layers/world_in_layers-$(date +%%Y%%m%%d-%%H%%M).dump && ls -1t /var/backups/world-in-layers/*.dump | tail -n +15 | xargs -r rm --'

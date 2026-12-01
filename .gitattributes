@@ -1,2 +1,5 @@
 /mvnw text eol=lf
 *.cmd text eol=crlf
+# server files run on Linux: keep Linux line endings even in a Windows checkout
+/deploy/** text eol=lf
+*.sh text eol=lf

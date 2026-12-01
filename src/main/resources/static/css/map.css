@@ -28,6 +28,7 @@
   --map-select: #0b0b0b;
   --series-points: #eb6834;
   --series-travel: #b8860b; /* airports and other travel markers: gold, apart from the hazards' orange */
+  --clock: #0e7490; /* the local time in a card's header: cyan */
   --series-lines: #1baf7a;
   --series-areas: #1baf7a;
 
@@ -62,6 +63,7 @@
     --map-select: #f0efec;
     --series-points: #d95926;
     --series-travel: #e6b422;
+    --clock: #22d3ee;
     --series-lines: #199e70;
     --series-areas: #199e70;
 
@@ -95,6 +97,7 @@
   --map-select: #f0efec;
   --series-points: #d95926;
   --series-travel: #e6b422;
+  --clock: #22d3ee;
   --series-lines: #199e70;
   --series-areas: #199e70;
   --ramp-1: #104281;
@@ -354,10 +357,8 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .pick:hover .filter-label { text-decoration: underline solid; }
 .country-capital { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 0; font-size: 13px; color: var(--ink-2); }
 .capital-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
-/* the local time of the picked place: large and bold, on a line of its own under the time zones */
-.local-time { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 8px 0 0; }
-.local-clock { font-size: 22px; font-weight: 700; line-height: 1.1; color: var(--ink); font-variant-numeric: tabular-nums; }
-.local-note { font-size: 12px; color: var(--muted); }
+/* the local time, at the right of the card's header: just the clock, in cyan, to glance at */
+.card-clock { margin-left: auto; color: var(--clock); font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; cursor: default; }
 .news-widen { margin-top: 8px; }
 /* "hold 2 to show": the number key that shows a layer while held */
 .key-hint {

@@ -112,8 +112,8 @@ function sectionHead(section, title, on) {
 
 /**
  * "Time zone UTC+01:00", or for a country across several, "Time zones UTC−10:00 to UTC−05:00 · 6 zones".
- * Highlighted while the Time zones switch is on, like a layer's section. The time there goes on its own bold
- * line below (localTimeLine).
+ * Highlighted while the Time zones switch is on, like a layer's section. The time there sits in the card's
+ * header (headerClock).
  */
 function zoneLine(zone, label = zone.count > 1 ? 'Time zones' : 'Time zone') {
   const line = el('p', 'country-capital country-tz');
@@ -126,14 +126,14 @@ function zoneLine(zone, label = zone.count > 1 ? 'Time zones' : 'Time zone') {
 }
 
 /**
- * "Local time 09:32 standard time", the clock set large and bold so it stands out: it's one of the most
- * useful things on the card. Only for a place in a single zone (a city, an airport, a one-zone country).
+ * The local time, just the clock ("09:32 AM") in cyan at the right of the card's header, to glance at and
+ * move on; hovering says what it is. Only for a place in a single zone (a city, an airport, a one-zone
+ * country). Standard time: daylight saving isn't applied (D13).
  */
-function localTimeLine(zone, label = 'Local time') {
-  const line = el('p', 'local-time');
-  line.append(el('span', 'capital-label', label), el('strong', 'local-clock', zone.clock), el('span', 'local-note', 'standard time'));
-  line.title = "Standard time from the time zone's offset; daylight saving isn't applied";
-  return line;
+function headerClock(zone, where) {
+  const clock = el('span', 'card-clock', zone.clock);
+  clock.title = `Local time in ${where} (standard time; daylight saving isn't applied)`;
+  return clock;
 }
 
 /** The layer whose section is always listed last: the news, so the card reads static facts first. */
@@ -240,7 +240,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
     return line;
   }
 
-  function head(info, flags, picked) {
+  function head(info, flags, picked, clock = null) {
     const wrap = el('div');
     const top = el('div', 'country-head');
     if (flags?.country) {
@@ -265,6 +265,9 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       meta.append(link);
+    }
+    if (clock) {
+      meta.append(clock);
     }
     wrap.append(top, meta);
     return wrap;
@@ -308,16 +311,16 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       root.style.opacity = '1';
       const presentFlags = atLabel ? null : flags;
       const countryName = info.name || detail?.name || info.code;
-      const parts = [head({ ...info, name: countryName }, presentFlags, Boolean(place))];
+      // the time at the picked place, or in the country when it has one zone
+      const clockZone = placeTimeZone?.clock ? placeTimeZone : timeZone?.clock ? timeZone : null;
+      const clock = clockZone && !atLabel ? headerClock(clockZone, placeTimeZone?.clock ? place.name : countryName) : null;
+      const parts = [head({ ...info, name: countryName }, presentFlags, Boolean(place), clock)];
 
       if (capitals.length && !atLabel) {
         parts.push(capitalLine(capitals)); // today's capital, so left out when viewing the past
       }
       if (timeZone && !place) {
         parts.push(zoneLine(timeZone));
-        if (timeZone.clock) {
-          parts.push(localTimeLine(timeZone)); // a one-zone country: the time there
-        }
       }
       if (presentFlags?.chain.length) {
         // what was clicked or searched for inside this country, with the regions it sits in
@@ -335,10 +338,6 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       }
       if (place && timeZone && timeZone.count > 1) {
         parts.push(zoneLine(timeZone, `Time zones in ${countryName}`)); // the country's spread, for comparison
-      }
-      if (place && placeTimeZone?.clock) {
-        // the picked city's (or one-zone region's) time, under the zones and set apart
-        parts.push(localTimeLine(placeTimeZone, `Local time in ${place.name}`));
       }
 
       if (atLabel) {
@@ -541,12 +540,13 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       if (a.city) {
         where.append(document.createTextNode(a.city));
       }
+      if (timeZone?.clock) {
+        // the header row is full (codes and links): the clock goes at the end of this one
+        where.append(headerClock(timeZone, a.city || a.name));
+      }
       parts.push(where);
       if (timeZone) {
         parts.push(zoneLine(timeZone));
-        if (timeZone.clock) {
-          parts.push(localTimeLine(timeZone));
-        }
       }
       const facts = el('p', 'country-capital');
       facts.append(el('span', 'capital-label', 'Size'), document.createTextNode({ LARGE: 'Large airport', MEDIUM: 'Medium airport', SMALL: 'Small airport' }[a.size] || ''));
