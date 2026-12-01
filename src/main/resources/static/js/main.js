@@ -6,7 +6,7 @@
  * Every visitor's choices live in their own URL and browser tab only (requirement 3).
  */
 import { registerEqualEarth } from './projection.js';
-import { readTheme, onThemeChange } from './theme.js';
+import { readTheme, onThemeChange, layerTheme, LAYER_COLORS } from './theme.js';
 import { createBasemap } from './basemap.js';
 import { createRenderer, legendElement, formatValue } from './renderers.js';
 import { createLayerPanel } from './layer-panel.js';
@@ -18,13 +18,24 @@ import { createSearch } from './search.js';
 import { createGlobe, DETAIL_ATTRIBUTION } from './globe.js';
 import { flagsFor, hasFlag } from './flags.js';
 import { capitalsOf, fold, loadAirports, loadPlaces } from './places.js';
+import { COMPARE_COLORS, MAX_COMPARISONS, mainPart, moveShape, splitAt180, areaText, areaTextMiles } from './compare.js';
+import { openColorPicker } from './color-picker.js';
 
 const $ = (id) => document.getElementById(id);
 const narrow = () => window.matchMedia('(max-width: 760px)').matches;
 
 const state = readState();
 let theme = readTheme();
-const ctx = { theme: () => theme };
+/**
+ * What the renderers and legends need. layerColor: the colour the visitor gave a layer from its legend (kept in
+ * the link, ?colors=news-impact@2f9e44); pickColor: opens the picker from a legend (renderers.colorTarget).
+ */
+const ctx = {
+  theme: () => theme,
+  // the visitor's pick, else the layer's own default (LAYER_COLORS), else the theme's colours
+  layerColor: (id) => state.colors[id] || LAYER_COLORS[id] || null,
+  pickColor: (descriptor, anchor) => pickLayerColor(descriptor, anchor),
+};
 
 // ------------------------------------------------------------------ map
 
@@ -200,6 +211,7 @@ function setLayerOn(d, on) {
     active.set(d.id, { descriptor: d, renderer: createRenderer(d, ctx), controller: null, data: null });
     state.layers.add(d.id);
     panel.setChecked(d.id, true);
+    followSelection(d); // e.g. Relations: of the selected country, from the start
     refreshLayer(d.id);
   }
   else {
@@ -247,6 +259,32 @@ function filterFor(layerId, value) {
 
 function optionValue(d, option) {
   return state.options[d.id]?.[option.key] ?? option.defaultValue;
+}
+
+/**
+ * Layers whose country option follows the selection: Relations shows the relations of the country picked on
+ * the map (the user's call, 2026-12-01). Its drop-down still picks any other, until the next selection.
+ */
+const FOLLOWS_SELECTION = { relations: 'with' };
+/** While a link is being opened, the choices it spells out stand (relations.with=US with France's card open, say). */
+let followPaused = false;
+
+/**
+ * Points a layer that follows the selection at the selected country, where it has that country among its
+ * choices. Returns whether its option changed (the caller then refreshes it).
+ */
+function followSelection(d) {
+  const key = FOLLOWS_SELECTION[d.id];
+  const iso = state.country ? basemap.feature(state.country)?.get('iso') : null;
+  const option = key && d.options.find((o) => o.key === key);
+  // while a link opens, a choice it spells out (relations.with=US) stands; without one, it follows as usual
+  const linkChose = followPaused && state.options[d.id]?.[key] !== undefined;
+  if (linkChose || !iso || !option?.choices.some((c) => c.value === iso) || optionValue(d, option) === iso) {
+    return false;
+  }
+  state.options[d.id] = { ...(state.options[d.id] || {}), [key]: iso };
+  panel?.setOptionValue(d.id, key, iso);
+  return true;
 }
 
 /**
@@ -587,6 +625,12 @@ function selectCountry(code, { fit = true, place = null } = {}) {
     setPin(null);
   }
   basemap.setSelected(code);
+  // layers that follow the selection (Relations) switch to this country
+  for (const e of active.values()) {
+    if (followSelection(e.descriptor)) {
+      refreshLayer(e.descriptor.id);
+    }
+  }
   if (fit) {
     if (is3d()) {
       flyGlobeLike(() => basemap.fitCountry(view, code, countryPadding(), { animate: false }));
@@ -1234,7 +1278,9 @@ async function refreshCountry() {
   // the layers switched on, in the panel's order: their sections come first in the panel
   const activeLayers = descriptors.filter((d) => active.has(d.id)).map((d) => d.id);
   if (!info.iso) {
-    countryPanel.show(info, null, { atLabel, place, activeLayers, flags: await flagsFor(info.wikidata, place, subdivisionAt) });
+    countryPanel.show(info, null, {
+      atLabel, place, activeLayers, flags: await flagsFor(info.wikidata, place, subdivisionAt), compare: comparisonOffer(),
+    });
     return;
   }
   countryPanel.showLoading(info);
@@ -1259,7 +1305,7 @@ async function refreshCountry() {
     if (!controller.signal.aborted) {
       countryPanel.show(info, detail, {
         atLabel, place, flags, capitals, activeLayers, newsFocus: place ? place.name : null,
-        historicalBorders: Boolean(historyFeatures), timeZone, placeTimeZone,
+        historicalBorders: Boolean(historyFeatures), timeZone, placeTimeZone, compare: comparisonOffer(),
       });
     }
   }
@@ -1268,6 +1314,239 @@ async function refreshCountry() {
       countryPanel.showError(info, err.message);
     }
   }
+}
+
+// ------------------------------------------------------------------ layer colours
+
+/**
+ * A layer's own colour, picked from its legend (so two blue layers can be told apart): recolours it on both
+ * maps and redraws its legend; null goes back to the theme's colour. Kept in the link.
+ */
+function setLayerColor(id, hex) {
+  if (hex && hex.toLowerCase() !== (LAYER_COLORS[id] || '').toLowerCase()) {
+    state.colors[id] = hex; // the layer's own default needs no entry in the link
+  }
+  else {
+    delete state.colors[id];
+  }
+  const e = active.get(id);
+  if (e) {
+    e.renderer.restyle();
+    if (e.data && panel) {
+      panel.setLegend(id, legendElement(e.descriptor, e.data, ctx));
+    }
+  }
+  globe.render();
+  writeState(state);
+}
+
+/** Opens the colour picker for a layer from its legend (renderers.colorTarget). */
+function pickLayerColor(descriptor, anchor) {
+  const t = layerTheme(theme, descriptor.id, ctx.layerColor);
+  const marker = active.get(descriptor.id)?.data?.features?.[0]?.properties?.marker;
+  const current = { REGION_SHADING: t.ramp[2], LINES: t.lines, AREAS: t.areas }[descriptor.kind] || (marker === 'diamond' ? t.travel : t.points);
+  openColorPicker(anchor, {
+    current,
+    title: `Colour for ${descriptor.title}`,
+    onPick: (hex) => setLayerColor(descriptor.id, hex),
+    onReset: state.colors[descriptor.id] ? () => setLayerColor(descriptor.id, null) : null,
+  });
+}
+
+// ------------------------------------------------------------------ size comparisons
+
+/**
+ * Bright copies of countries or states laid over the map to compare true sizes (compare.js): added from a card
+ * ("Compare size"), dragged on either map, listed at the top of the layer panel, kept in the link
+ * (?compare=US@-98.6/39.8,FR@...). Each: { id, code, kind, name, color, shape: { polygons, middle }, area,
+ * partial, to: [lon, lat] where its middle is now, drawn: its moved polygons }.
+ */
+const comparisons = [];
+let comparisonSeq = 0;
+let comparisonFrame = 0;
+
+/** A region code is ISO 3166-2 ("US-TX") or an Overture id (with dashes); a country's has none. */
+const comparisonKind = (code) => (code.includes('-') ? 'region' : 'country');
+
+async function addComparison(code, to = null, chosenColor = null) {
+  if (comparisons.length >= MAX_COMPARISONS || code === 'AQ') {
+    return; // Antarctica covers a pole: it can't be drawn as a moved copy
+  }
+  const kind = comparisonKind(code);
+  let feature = null;
+  if (kind === 'region') {
+    await basemap.loadSubdivisions();
+    feature = basemap.subdivision(code);
+  }
+  else {
+    await basemap.detailReady; // the 1:50m shapes, not the world-view ones
+    feature = basemap.feature(code);
+  }
+  if (!feature) {
+    return;
+  }
+  const part = mainPart(basemap.lonLatPolygons(feature));
+  const color = chosenColor || COMPARE_COLORS.find((c) => !comparisons.some((x) => x.color === c)) || COMPARE_COLORS[0];
+  const shape = { polygons: part.polygons, middle: part.middle };
+  const at = to || part.middle; // a new copy starts on its own country; drag it away
+  comparisons.push({
+    id: `copy${++comparisonSeq}`, code, kind, name: feature.get('name'), color, shape, area: part.area, partial: part.partial,
+    to: at, drawn: moveShape(shape, at) || moveShape(shape, part.middle),
+  });
+  drawComparisons(true);
+}
+
+/** The card's "Compare size" button: for the picked state or region if there is one, else the country. */
+function comparisonOffer() {
+  const region = currentPlace?.subdivision && currentPlace.code ? currentPlace : null;
+  const code = region ? region.code : state.country;
+  if (!code || code === 'AQ') {
+    return null;
+  }
+  const name = region ? region.name : basemap.feature(code)?.get('name') || code;
+  return {
+    title: comparisons.length >= MAX_COMPARISONS
+      ? `Up to ${MAX_COMPARISONS} copies at once: remove one from the list first`
+      : `Lay a copy of ${name} over the map, to drag anywhere and compare its true size`,
+    onClick: () => addComparison(code),
+  };
+}
+
+function removeComparison(id) {
+  const i = comparisons.findIndex((c) => c.id === id);
+  if (i >= 0) {
+    comparisons.splice(i, 1);
+    drawComparisons(true);
+  }
+}
+
+/** Moves a copy by a change of longitude and latitude (a drag); it stays put where a pole would fall inside it. */
+function nudgeComparison(id, [dLon, dLat]) {
+  const c = comparisons.find((x) => x.id === id);
+  if (!c) {
+    return;
+  }
+  const to = [((c.to[0] + dLon + 540) % 360) - 180, Math.max(-89, Math.min(89, c.to[1] + dLat))];
+  const drawn = moveShape(c.shape, to);
+  if (drawn) {
+    c.to = to;
+    c.drawn = drawn;
+    comparisonFrame = comparisonFrame || requestAnimationFrame(() => {
+      comparisonFrame = 0;
+      drawComparisons(false);
+    });
+  }
+}
+
+/** Draws the copies on both maps; `listChanged` redraws the list too (adding or removing, not dragging). */
+function drawComparisons(listChanged) {
+  const shown = comparisons.filter((c) => c.drawn);
+  basemap.setComparisons(shown.map((c) => ({ id: c.id, color: c.color, label: c.name, polygons: splitAt180(c.drawn), labelAt: c.to })));
+  globe.render();
+  if (listChanged) {
+    renderComparisonList();
+  }
+  state.compare = comparisons.map((c) => ({ code: c.code, to: c.to, color: c.color }));
+  writeState(state);
+}
+
+/** The copies for the globe: moved, with continuous longitudes. */
+function globeComparisons() {
+  return comparisons.filter((c) => c.drawn).map((c) => ({ id: c.id, color: c.color, label: c.name, polygons: c.drawn, labelAt: c.to }));
+}
+
+/** "Comparing sizes" at the top of the layer panel: each copy's colour, name and area, to remove it. */
+function renderComparisonList() {
+  const box = $('compare-list');
+  box.hidden = comparisons.length === 0;
+  if (!comparisons.length) {
+    box.replaceChildren();
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'compare-head';
+  const clear = line('button', 'Clear');
+  clear.type = 'button';
+  clear.className = 'text-button compare-clear';
+  clear.addEventListener('click', () => {
+    comparisons.length = 0;
+    drawComparisons(true);
+  });
+  head.append(line('h3', 'Comparing sizes'), clear);
+  const list = document.createElement('ul');
+  for (const c of comparisons) {
+    const item = document.createElement('li');
+    // the copy's colour: click to change it
+    const swatch = document.createElement('button');
+    swatch.type = 'button';
+    swatch.className = 'compare-swatch';
+    swatch.style.background = c.color;
+    swatch.title = `Change the colour of ${c.name}`;
+    swatch.setAttribute('aria-label', `Change the colour of ${c.name}`);
+    swatch.addEventListener('click', () => openColorPicker(swatch, {
+      current: c.color,
+      title: `Colour for ${c.name}`,
+      onPick: (hex) => {
+        c.color = hex;
+        drawComparisons(true);
+      },
+    }));
+    const name = line('span', c.partial ? `${c.name} (main part)` : c.name);
+    name.className = 'compare-name';
+    name.title = c.partial ? 'Its far-off parts (such as Alaska for the United States) are left out' : '';
+    const area = line('span', areaText(c.area));
+    area.className = 'compare-area';
+    const remove = line('button', '×');
+    remove.type = 'button';
+    remove.className = 'compare-remove';
+    remove.title = `Remove ${c.name}`;
+    remove.setAttribute('aria-label', `Remove ${c.name}`);
+    remove.addEventListener('click', () => removeComparison(c.id));
+    item.append(swatch, name, area, remove);
+    list.append(item);
+  }
+  box.replaceChildren(head, list, line('p', 'Drag a copy anywhere: it keeps its true size wherever it goes.'));
+}
+
+function comparisonTooltip(id) {
+  const c = comparisons.find((x) => x.id === id);
+  return c ? [
+    line('strong', c.partial ? `${c.name} (main part)` : c.name),
+    line('span', `${areaText(c.area)} · ${areaTextMiles(c.area)}`),
+    line('span', 'Drag to move it'),
+  ] : [];
+}
+
+/** Dragging a copy on the flat map: ahead of panning, so holding a copy moves it and not the map. */
+{
+  let held = null;
+  map.addInteraction(new ol.interaction.Pointer({
+    handleDownEvent(event) {
+      const id = comparisons.length ? basemap.comparisonAt(map, event.pixel) : null;
+      if (!id) {
+        return false;
+      }
+      held = { id, last: ol.proj.toLonLat(event.coordinate, projection) };
+      map.getTargetElement().style.cursor = 'grabbing';
+      hideTooltip();
+      return true;
+    },
+    handleDragEvent(event) {
+      const now = ol.proj.toLonLat(event.coordinate, projection);
+      if (!held || !now.every(Number.isFinite)) {
+        return;
+      }
+      let dLon = now[0] - held.last[0];
+      dLon -= 360 * Math.round(dLon / 360);
+      nudgeComparison(held.id, [dLon, now[1] - held.last[1]]);
+      held.last = now;
+    },
+    handleUpEvent() {
+      held = null;
+      map.getTargetElement().style.cursor = '';
+      return false;
+    },
+  }));
 }
 
 // ------------------------------------------------------------------ hover, click, popup
@@ -1284,6 +1563,11 @@ map.addOverlay(popup);
  * finds the few shapes near the point and checks them in well under a millisecond.
  */
 function hitTest(pixel) {
+  // a size-comparison copy is drawn over everything it covers: it comes first (and is dragged, not picked)
+  const copy = comparisons.length ? basemap.comparisonAt(map, pixel) : null;
+  if (copy) {
+    return { type: 'compare', id: copy };
+  }
   let hit = null;
   map.forEachFeatureAtPixel(pixel, (feature, layer) => {
     hit = { type: 'feature', feature, layer };
@@ -1366,6 +1650,12 @@ function hoverFlatMap(event) {
     else {
       hideTooltip();
     }
+    return;
+  }
+  if (hit.type === 'compare') {
+    map.getTargetElement().style.cursor = 'grab';
+    basemap.setHovered(null);
+    showTooltip(event, comparisonTooltip(hit.id));
     return;
   }
   if (hit.type === 'country') {
@@ -1559,6 +1849,9 @@ map.on('singleclick', (event) => {
     return;
   }
   const hit = hitTest(event.pixel);
+  if (hit?.type === 'compare') {
+    return; // a comparison copy is for dragging; a click on it leaves the selection alone
+  }
   if (hit?.type === 'feature' && hit.feature.get('airport')) {
     selectAirport(hit.feature.get('airport'), { fit: false });
     return;
@@ -1661,11 +1954,12 @@ for (const surface of [$('map'), $('globe')]) {
 
 /**
  * Number keys show a layer for as long as they're held, for a quick look. They run down the layer panel in
- * order: 1 states, provinces and regions, 2 time zones, then the data layers (News first, Hazards last).
+ * order: 1 states, provinces and regions, 2 time zones, then the data layers (News first, Hazards last), with
+ * one key for the whole of Travel and one for the whole of Hazards.
  * Letting go puts everything back as it was, including a shading layer the held one had to switch off.
  * Shift + the number switches the layer on or off for good instead.
  */
-let keyBindings = new Map(); // '1' -> { base: 'subdivisions' } | { layer: descriptor }
+let keyBindings = new Map(); // '1' -> { base: 'subdivisions' } | { layer: descriptor } | { group, layers: [descriptors] }
 const heldKeys = new Map(); // key -> how to undo it (null when the layer was already on)
 
 /**
@@ -1675,19 +1969,32 @@ const heldKeys = new Map(); // key -> how to undo it (null when the layer was al
  */
 const NUMBER_ROW = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '-', '='];
 const BASE_WITH_KEYS = ['subdivisions', 'timezones'];
+/** Groups whose layers share one key, for the whole group at once: 9 all of Travel, 0 all of Hazards (the user's call, 2026-12-01). */
+const GROUPS_WITH_ONE_KEY = ['Travel', 'Hazards'];
 
 function numberKeys(list) {
   const bindings = new Map();
-  const targets = [...BASE_WITH_KEYS.map((id) => ({ base: id })), ...list.map((d) => ({ layer: d }))];
+  const targets = BASE_WITH_KEYS.map((id) => ({ base: id }));
+  for (const d of list) {
+    if (!GROUPS_WITH_ONE_KEY.includes(d.group)) {
+      targets.push({ layer: d });
+    }
+    else if (!targets.some((t) => t.group === d.group)) {
+      targets.push({ group: d.group, layers: list.filter((x) => x.group === d.group) });
+    }
+  }
   targets.slice(0, NUMBER_ROW.length).forEach((target, i) => bindings.set(NUMBER_ROW[i], target));
   return bindings;
 }
 
 function keyHints(bindings) {
-  const hints = { base: {}, layers: {} };
+  const hints = { base: {}, layers: {}, groups: {} };
   for (const [key, b] of bindings) {
     if (b.base) {
       hints.base[b.base] = key;
+    }
+    else if (b.group) {
+      hints.groups[b.group] = key;
     }
     else {
       hints.layers[b.layer.id] = key;
@@ -1702,6 +2009,11 @@ function typingIn(target) {
 
 /** Shows what a key is bound to; returns how to undo it, or null if it was already showing. */
 function showWhileHeld(binding) {
+  if (binding.group) {
+    // every layer of the group that isn't on yet; letting go puts each back (a group has one shading at most)
+    const undo = binding.layers.filter((d) => !active.has(d.id)).map((d) => showWhileHeld({ layer: d }));
+    return undo.length ? () => undo.reverse().forEach((fn) => fn?.()) : null;
+  }
   if (binding.base) {
     const id = binding.base;
     if (state.base.has(id)) {
@@ -1757,6 +2069,12 @@ function digitOf(event) {
 
 /** Shift + a number key: switches the layer on or off for good, like ticking its box in the layer panel. */
 function toggleForGood(binding) {
+  if (binding.group) {
+    // all on, unless all are on already: then all off
+    const on = binding.layers.some((d) => !active.has(d.id));
+    binding.layers.forEach((d) => setLayerOn(d, on));
+    return;
+  }
   if (binding.base) {
     const on = !state.base.has(binding.base);
     setBase(binding.base, on, true);
@@ -1956,7 +2274,8 @@ const globe = createGlobe({
   getTheme: ctx.theme,
   getLayers: () => [...active.values()]
     .filter((e) => e.data && e.descriptor.kind !== 'REGION_SHADING' && servesAt(e.descriptor, state.at))
-    .map((e) => ({ descriptor: e.descriptor, data: e.data })),
+    // palette: the theme's colours, or the layer's own if the visitor picked one from its legend
+    .map((e) => ({ descriptor: e.descriptor, data: e.data, palette: layerTheme(theme, e.descriptor.id, ctx.layerColor) })),
   getShading: () => {
     const e = shadingEntry();
     if (!e) {
@@ -1965,7 +2284,10 @@ const globe = createGlobe({
     if (!shadingValues.has(e.data)) {
       shadingValues.set(e.data, new Map(e.data.features.map((f) => [f.properties.region, f.properties])));
     }
-    return { values: shadingValues.get(e.data), legend: e.data.legend || { min: 0, max: 1 } };
+    return {
+      values: shadingValues.get(e.data), legend: e.data.legend || { min: 0, max: 1 },
+      ramp: layerTheme(theme, e.descriptor.id, ctx.layerColor).ramp, // the layer's own colour, if picked
+    };
   },
   getSelected: () => state.country,
   // the picked past state's version key, for its outline on the globe
@@ -1986,6 +2308,10 @@ const globe = createGlobe({
   onClick: globeClick,
   onMove: placeGlobePopup,
   airportCode: airportWithCard,
+  // size comparisons: the copies to draw, and their drags (compare.js moves them over the sphere)
+  getComparisons: globeComparisons,
+  onCompareDrag: nudgeComparison,
+  onCompareDragEnd: () => writeState(state),
   // keep the link's view= in step with the globe, written in flat-map terms so it works in both modes
   onViewChange: (globeView) => {
     if (is3d() && globeView) {
@@ -2048,6 +2374,10 @@ function flyGlobeLike(fitFlat) {
 /** The same tooltips as the flat map: values lead, names follow. */
 function globeHover(hit, clientX, clientY) {
   const p = hit.properties;
+  if (hit.type === 'compare') {
+    placeTooltip(clientX, clientY, comparisonTooltip(p.id));
+    return;
+  }
   if (hit.type === 'plane') {
     placeTooltip(clientX, clientY, [
       line('strong', p.callsign || 'No callsign broadcast'),
@@ -2094,8 +2424,8 @@ function globeHover(hit, clientX, clientY) {
 }
 
 function globeClick(hit) {
-  if (justLongPressed()) {
-    return; // the finger lifting after a long press (which let go of the selection) isn't a tap
+  if (justLongPressed() || hit?.type === 'compare') {
+    return; // a long press's lifting finger isn't a tap; a comparison copy is for dragging, not picking
   }
   hidePopup();
   tooltip.hidden = true;
@@ -2322,6 +2652,13 @@ async function start() {
     $('loading').hidden = false;
     $('loading').textContent = `The map couldn't load country shapes: ${shapes.reason.message}`;
   }
+  // the link's size comparisons, in order (so each keeps its colour), where they were left
+  const savedComparisons = state.compare || [];
+  (async () => {
+    for (const c of savedComparisons) {
+      await addComparison(c.code, c.to, c.color);
+    }
+  })();
   if (state.mode === '3d') {
     const linkView = linkHasView ? { ...state.view } : null;
     setMode('3d').then(() => {
@@ -2349,6 +2686,7 @@ async function start() {
     $('layer-list').append(line('p', `Couldn't load the layer list: ${layers.reason.message}`));
   }
 
+  followPaused = true; // the link's own layer choices stand while it's opened
   const wanted = [...state.layers];
   state.layers.clear();
   for (const id of wanted) {
@@ -2362,6 +2700,7 @@ async function start() {
   updateHistory(); // a link into the past opens with that year's borders
   loadUpdateStatus();
 
+  let late = false; // a country that can only be selected once the detailed shapes are in
   if (state.flight) {
     selectFlight(state.flight, { fit: !linkHasView });
   }
@@ -2372,7 +2711,14 @@ async function start() {
     // small countries exist only in the detailed shapes, which arrive a moment later
     const code = state.country;
     state.country = null;
-    basemap.detailReady.then(() => selectCountry(code, { fit: !linkHasView }));
+    late = true;
+    basemap.detailReady.then(() => {
+      selectCountry(code, { fit: !linkHasView });
+      followPaused = false;
+    });
+  }
+  if (!late) {
+    followPaused = false; // from here on, selecting a country points Relations at it
   }
   writeState(state);
 }

@@ -156,7 +156,7 @@ const KIND_ORDER = ['AREAS', 'LINES', 'POINTS']; // drawn bottom to top, as on t
  * pickable at every zoom while their layer is on (hitAt only finds them then); town and airport names are
  * pickable only while it's off, so the two never compete.
  */
-const PICKABLE_CLOSE_IN = ['plane', 'feature', 'town', 'airport', 'subdivision'];
+const PICKABLE_CLOSE_IN = ['plane', 'feature', 'town', 'airport', 'subdivision', 'compare'];
 
 const absolute = (path) => new URL(path, window.location.href).href;
 
@@ -267,6 +267,7 @@ function markerImage(shape, t) {
 export function createGlobe({
   container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getRoute, getPlanes, getBase, getPadding, getHistory, getSelectedPast,
   markerScale, onHover, onLeave, onClick, onMove, onViewChange, airportCode,
+  getComparisons = () => [], onCompareDrag, onCompareDragEnd,
 }) {
   /**
    * Whether the server has the country and region tiles (Overture: OpenStreetMap's borders and coastlines at
@@ -308,6 +309,7 @@ export function createGlobe({
   let paddingKey = '';
   let themeKey = '';
   let shadingKey = null;
+  let shadingRampKey = '';
   const dataLayers = new Map(); // layer id -> { kind, data, factor, layerIds }
 
   // ---------------------------------------------------------------- setting up
@@ -382,6 +384,9 @@ export function createGlobe({
         planes: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         // the picked place's name (syncPin)
         pin: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        // size-comparison copies (compare.js; syncComparisons)
+        compare: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        'compare-labels': { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       },
       layers: [
         { id: 'ocean', type: 'background', paint: { 'background-color': oceanColor(t) } },
@@ -417,10 +422,16 @@ export function createGlobe({
         { id: 'anchor-AREAS', type: 'background', layout: { visibility: 'none' } },
         { id: 'anchor-LINES', type: 'background', layout: { visibility: 'none' } },
         { id: 'anchor-POINTS', type: 'background', layout: { visibility: 'none' } },
+        // size comparisons: bright copies above the data layers, dragged about (wireEvents)
+        { id: 'compare-fill', type: 'fill', source: 'compare', paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.55 } },
+        { id: 'compare-line', type: 'line', source: 'compare', paint: { 'line-color': ['get', 'color'], 'line-width': 1.5 } },
         { id: 'route-halo', type: 'line', source: 'route', paint: { 'line-color': t.surface, 'line-width': 5 } },
         { id: 'route-flown', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], true], paint: { 'line-color': t.travel, 'line-width': 2.5 } },
         { id: 'route-ahead', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], false], paint: { 'line-color': t.travel, 'line-width': 2.5, 'line-dasharray': [2, 2] } },
         ...detailLabels(t),
+        { id: 'compare-label', type: 'symbol', source: 'compare-labels',
+          layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-allow-overlap': true },
+          paint: { 'text-color': t.ink, 'text-halo-color': t.surface, 'text-halo-width': 1.75 } },
         // the picked place's name: the cities' style, at every zoom, and placed before the map's own labels
         { id: 'pin-label', type: 'symbol', source: 'pin',
           layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-max-width': 8, 'text-allow-overlap': true,
@@ -578,6 +589,7 @@ export function createGlobe({
     setFilter('country-context', places.length ? byCode(selected) : NOTHING);
 
     syncPin();
+    syncComparisons();
     syncRoute();
     syncPlanes(t);
     syncDataLayers(t);
@@ -698,16 +710,18 @@ export function createGlobe({
   /** Country shading: one colour per ISO code, as a single match expression. */
   function syncShading(t) {
     const shading = getShading();
+    const ramp = shading?.ramp || t.ramp; // the layer's own colours, if the visitor picked one
     const key = shading ? shading.values : null;
-    if (key === shadingKey) {
+    if (key === shadingKey && ramp.join() === shadingRampKey) {
       return;
     }
     shadingKey = key;
+    shadingRampKey = ramp.join();
     const colors = new Map();
     if (shading) {
       for (const [iso, props] of shading.values) {
         if (iso && typeof props.value === 'number') {
-          colors.set(String(iso), rampColor(props.value, shading.legend, t.ramp));
+          colors.set(String(iso), rampColor(props.value, shading.legend, ramp));
         }
       }
     }
@@ -729,6 +743,26 @@ export function createGlobe({
     else {
       map.setPadding(padding);
     }
+  }
+
+  let comparisonsKey = '';
+
+  /** The size-comparison copies from main.js: already moved, with continuous longitudes (the globe draws those as they are). */
+  function syncComparisons() {
+    const items = getComparisons();
+    const key = JSON.stringify(items.map((c) => [c.id, c.color, c.label, c.labelAt]));
+    if (key === comparisonsKey) {
+      return;
+    }
+    comparisonsKey = key;
+    map.getSource('compare').setData({
+      type: 'FeatureCollection',
+      features: items.map((c) => ({ type: 'Feature', properties: { id: c.id, color: c.color }, geometry: { type: 'MultiPolygon', coordinates: c.polygons } })),
+    });
+    map.getSource('compare-labels').setData({
+      type: 'FeatureCollection',
+      features: items.map((c) => ({ type: 'Feature', properties: { label: c.label }, geometry: { type: 'Point', coordinates: c.labelAt } })),
+    });
   }
 
   /**
@@ -782,15 +816,36 @@ export function createGlobe({
   }
 
   /** Adds (or, after a theme change, redraws) the marker images a point layer uses. */
-  function ensureMarkerImages(t) {
-    for (const shape of ['triangle', 'square', 'diamond']) {
-      const { image, pixelRatio } = markerImage(shape, t);
-      if (map.hasImage(`marker-${shape}`)) {
-        map.updateImage(`marker-${shape}`, image);
-      }
-      else {
-        map.addImage(`marker-${shape}`, image, { pixelRatio });
-      }
+  /** A layer's marker image (triangle, square, diamond) in its colours: one per layer, as layers can be recoloured. */
+  function setMarkerImage(id, shape, t) {
+    const { image, pixelRatio } = markerImage(shape, t);
+    const name = `marker-${shape}-${id}`;
+    if (map.hasImage(name)) {
+      map.updateImage(name, image);
+    }
+    else {
+      map.addImage(name, image, { pixelRatio });
+    }
+    return name;
+  }
+
+  /** Paints a data layer in its colours (the theme's, or the layer's own the visitor picked). */
+  function recolorDataLayer(id, entry, t) {
+    const paint = (layerId, property, value) => map.getLayer(layerId) && map.setPaintProperty(layerId, property, value);
+    const source = `data:${id}`;
+    if (entry.kind === 'AREAS') {
+      paint(`${source}:fill`, 'fill-color', t.areas);
+      paint(`${source}:line`, 'line-color', withAlpha(t.areas, 0.9));
+    }
+    else if (entry.kind === 'LINES') {
+      paint(`${source}:line`, 'line-color', withAlpha(t.lines, 0.85));
+    }
+    else if (entry.marker !== 'circle') {
+      setMarkerImage(id, entry.marker, t); // drawn images: redrawn in the new colours
+    }
+    else {
+      paint(`${source}:points`, 'circle-color', t.points);
+      paint(`${source}:points`, 'circle-stroke-color', t.surface);
     }
   }
 
@@ -812,11 +867,11 @@ export function createGlobe({
     }
     else if (kind === 'POINTS' && marker !== 'circle') {
       // triangles and squares: images scaled to each feature's size (MapLibre's circles can't take other shapes)
-      ensureMarkerImages(t);
+      const image = setMarkerImage(id, marker, t);
       map.addLayer({
         id: `${source}:points`, type: 'symbol', source,
         layout: {
-          'icon-image': `marker-${marker}`,
+          'icon-image': image,
           'icon-size': ['/', ['get', '_r'], ICON_RADIUS],
           'icon-allow-overlap': true,
           'icon-ignore-placement': true,
@@ -847,22 +902,32 @@ export function createGlobe({
       if (!wanted.has(id)) {
         entry.layerIds.forEach((layerId) => map.removeLayer(layerId));
         map.removeSource(`data:${id}`);
+        if (map.hasImage(`marker-${entry.marker}-${id}`)) {
+          map.removeImage(`marker-${entry.marker}-${id}`);
+        }
         dataLayers.delete(id);
       }
     }
     const factor = markerScale();
-    for (const [id, { descriptor, data }] of wanted) {
+    for (const [id, { descriptor, data, palette }] of wanted) {
+      const colors = palette || t;
+      const colorKey = [colors.points, colors.lines, colors.areas, colors.travel, colors.surface].join();
       let entry = dataLayers.get(id);
       if (!entry) {
         map.addSource(`data:${id}`, { type: 'geojson', data: annotate(descriptor.kind, data, factor) });
         const marker = MARKER_SIZE[data.features[0]?.properties?.marker] ? data.features[0].properties.marker : 'circle';
-        entry = { kind: descriptor.kind, data, factor, marker, layerIds: addDataLayer(id, descriptor.kind, t, marker) };
+        entry = { kind: descriptor.kind, data, factor, marker, colorKey, layerIds: addDataLayer(id, descriptor.kind, colors, marker) };
         dataLayers.set(id, entry);
       }
       else if (entry.data !== data || entry.factor !== factor) {
         map.getSource(`data:${id}`).setData(annotate(descriptor.kind, data, factor));
         entry.data = data;
         entry.factor = factor;
+      }
+      if (entry.colorKey !== colorKey) {
+        // recoloured from its legend, reset, or the theme changed
+        entry.colorKey = colorKey;
+        recolorDataLayer(id, entry, colors);
       }
     }
   }
@@ -896,27 +961,15 @@ export function createGlobe({
     if (map.hasImage('plane')) {
       ensurePlaneImages(t);
     }
+    paint('compare-label', 'text-color', t.ink);
+    paint('compare-label', 'text-halo-color', t.surface);
     paint('pin-label', 'text-color', t.ink);
     paint('pin-label', 'text-halo-color', t.surface);
     paint('route-halo', 'line-color', t.surface);
     paint('route-flown', 'line-color', t.travel);
     paint('route-ahead', 'line-color', t.travel);
-    for (const [id, entry] of dataLayers) {
-      const source = `data:${id}`;
-      if (entry.kind === 'AREAS') {
-        paint(`${source}:fill`, 'fill-color', t.areas);
-        paint(`${source}:line`, 'line-color', withAlpha(t.areas, 0.9));
-      }
-      else if (entry.kind === 'LINES') {
-        paint(`${source}:line`, 'line-color', withAlpha(t.lines, 0.85));
-      }
-      else if (entry.marker !== 'circle') {
-        ensureMarkerImages(t); // drawn images: redraw them in the new colours
-      }
-      else {
-        paint(`${source}:points`, 'circle-color', t.points);
-        paint(`${source}:points`, 'circle-stroke-color', t.surface);
-      }
+    for (const entry of dataLayers.values()) {
+      entry.colorKey = null; // recoloured by syncDataLayers, each in its own palette from main.js
     }
     shadingKey = undefined; // recolour the shading with the new ramp
   }
@@ -934,6 +987,11 @@ export function createGlobe({
   /** What's under a screen point, in the flat map's order: markers, lines, areas, states, countries. */
   function hitAt(point) {
     const near = [[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]];
+    // a size-comparison copy is drawn on top of everything it covers: it comes first (and is dragged, not picked)
+    const copy = map.getLayer('compare-fill') ? map.queryRenderedFeatures(point, { layers: ['compare-fill'] })[0] : null;
+    if (copy) {
+      return { type: 'compare', properties: { id: copy.properties.id }, lonLat: map.unproject(point).toArray() };
+    }
     // planes near the open airport come first: hover shows the callsign, a click opens that flight
     const plane = map.getLayer('planes')
       ? map.queryRenderedFeatures([[point.x - 9, point.y - 9], [point.x + 9, point.y + 9]], { layers: ['planes'] })[0]
@@ -1088,7 +1146,7 @@ export function createGlobe({
     if (map.getZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
       hit = null; // close in, the ground isn't the country: no outline or tooltip (clicks ignore it too)
     }
-    map.getCanvas().style.cursor = hit && hit.type !== 'sea' ? 'pointer' : '';
+    map.getCanvas().style.cursor = hit?.type === 'compare' ? 'grab' : hit && hit.type !== 'sea' ? 'pointer' : '';
     // the selected country already has its outline: no hover outline over it
     const country = hit?.type === 'country' && hit.properties.code !== getSelected() ? hit.hoverId : null;
     setHovered(country, hit?.type === 'subdivision' ? hit.hoverId : null, hit?.type === 'past' ? hit.properties.key : null);
@@ -1130,6 +1188,48 @@ export function createGlobe({
       clickTimer = setTimeout(() => onClick(hit, clientX, clientY), 250);
     });
     map.on('dblclick', () => clearTimeout(clickTimer));
+
+    // dragging a size-comparison copy: held, the map doesn't pan; each move goes to main.js as a change of
+    // longitude and latitude (compare.js moves the copy over the sphere)
+    let dragging = null;
+    const startDrag = (event) => {
+      const copy = event.features?.[0];
+      if (!copy) {
+        return;
+      }
+      event.preventDefault(); // no panning while a copy is held
+      dragging = { id: copy.properties.id, last: event.lngLat.toArray() };
+      map.getCanvas().style.cursor = 'grabbing';
+      onLeave();
+    };
+    const drag = (event) => {
+      if (!dragging) {
+        return;
+      }
+      const now = event.lngLat.toArray();
+      let dLon = now[0] - dragging.last[0];
+      dLon -= 360 * Math.round(dLon / 360); // across the 180° meridian, the short way
+      onCompareDrag?.(dragging.id, [dLon, now[1] - dragging.last[1]]);
+      dragging.last = now;
+    };
+    const endDrag = () => {
+      if (dragging) {
+        dragging = null;
+        map.getCanvas().style.cursor = '';
+        onCompareDragEnd?.();
+      }
+    };
+    map.on('mousedown', 'compare-fill', startDrag);
+    map.on('touchstart', 'compare-fill', (event) => {
+      if (event.points.length === 1) {
+        startDrag(event);
+      }
+    });
+    map.on('mousemove', drag);
+    map.on('touchmove', drag);
+    map.on('mouseup', endDrag);
+    map.on('touchend', endDrag);
+    map.on('touchcancel', endDrag);
     map.on('move', () => onMove?.());
     map.on('resize', render); // e.g. a phone turned sideways: the clear part of the screen changes
     map.on('moveend', () => onViewChange?.(viewNow()));

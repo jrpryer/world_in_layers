@@ -252,7 +252,8 @@ export function createCountryPanel(root, {
     return line;
   }
 
-  function head(info, flags, picked, clock = null) {
+  /** @param compare { title, onClick } for the "Compare size" button (main.js), or null */
+  function head(info, flags, picked, clock = null, compare = null) {
     const wrap = el('div');
     const top = el('div', 'country-head');
     if (flags?.country) {
@@ -278,6 +279,14 @@ export function createCountryPanel(root, {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       meta.append(link);
+    }
+    if (compare) {
+      // a bright copy of the country (or the picked state) to drag over the map: its true size anywhere
+      const button = el('button', 'compare-button', '⇄ Compare size');
+      button.type = 'button';
+      button.title = compare.title;
+      button.addEventListener('click', compare.onClick);
+      meta.append(button);
     }
     if (clock) {
       meta.append(clock);
@@ -320,7 +329,7 @@ export function createCountryPanel(root, {
      */
     show(info, detail, {
       atLabel, place = null, flags = null, capitals = [], activeLayers = [], newsFocus = null, historicalBorders = false,
-      timeZone = null, placeTimeZone = null,
+      timeZone = null, placeTimeZone = null, compare = null,
     }) {
       open();
       shownCode = info.code;
@@ -336,7 +345,7 @@ export function createCountryPanel(root, {
       // the time at the picked place, or in the country when it has one zone
       const clockZone = placeTimeZone?.clock ? placeTimeZone : timeZone?.clock ? timeZone : null;
       const clock = clockZone && !atLabel ? headerClock(clockZone, placeTimeZone?.clock ? place.name : countryName) : null;
-      const parts = [head({ ...info, name: countryName }, presentFlags, Boolean(place), clock)];
+      const parts = [head({ ...info, name: countryName }, presentFlags, Boolean(place), clock, compare)];
 
       if (capitals.length && !atLabel) {
         parts.push(capitalLine(capitals)); // today's capital, so left out when viewing the past

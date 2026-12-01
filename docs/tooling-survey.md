@@ -731,3 +731,56 @@ Natural Earth trimmed to the coast. Detail was the priority, provided performanc
   France's 13 regions, Ireland's counties. Natural Earth's groupings (Scotland and so on) are no longer needed.
   The search index and region flags are rebuilt from it (1,664 of 3,931 regions have a flag).
 - **Credits:** "© OpenStreetMap contributors, Overture Maps" (ODbL) in the map's credits line.
+
+### D28. Size comparisons (2026-12-01)
+
+The user asked whether Equal Earth makes a "true size" overlay tool (like thetruesize.com) redundant.
+Equal Earth already draws every country at its true relative size, so the Mercator correction isn't needed;
+but laying one country over another is what makes a comparison land. Built as the app's own take:
+
+- **Adding:** "⇄ Compare size" on a card lays a bright, translucent copy of the country (or the picked state)
+  over the map; up to 6 copies, each its own colour. Antarctica is left out (it covers a pole).
+- **Moving:** dragged on either map; the map doesn't pan meanwhile (an OpenLayers Pointer interaction ahead of
+  panning; MapLibre layer events with preventDefault). The copy is moved over the sphere (`compare.js`: along
+  its meridian, then round the axis, so north stays up at its middle) and projected afresh. Its area is exact
+  everywhere; on the flat map it bends to the local distortion, on the globe it keeps its true shape. Pieces are
+  cut at the 180° meridian for the flat map; a position where a pole would fall inside the copy is refused.
+- **Main part:** a country's largest piece and the pieces near it (Sicily, Hokkaido), not far-off ones (Alaska,
+  French Guiana), which would drag along an ocean away; the list then says "(main part)".
+- **The list:** "Comparing sizes" at the top of the layer panel (also when it's collapsed, so on phones): colour,
+  name, area, remove; Clear. Hovering a copy gives its area in km² and square miles.
+- **Links:** `compare=US@20.50/12.00,FR@...` (code @ longitude/latitude of its middle) restores the copies.
+
+### D29. One key for a whole group (2026-12-01)
+
+The number keys still run down the layer panel (D22), but the user wanted Travel and Hazards as one key each:
+9 shows Airports and Travel advisories together, 0 every hazard layer (`GROUPS_WITH_ONE_KEY` in main.js). Holding
+the key shows whichever of the group's layers are off and puts them back on release (a shading layer it
+displaces comes back too); Shift + the key switches the whole group on, or off when it's all on already. The
+key's badge sits on the group's heading in the panel. "-" and "=" are free again.
+
+### D30. Colours of your own (2026-12-01)
+
+Every shading layer shared one blue ramp (News impact and Currency value looked alike), so the user asked for
+recolourable layers and comparison copies, at least for a session. They're kept in the link like everything
+else, so they also survive a reload and travel with a shared link.
+
+- **Layers:** a legend's colours (the ramp, class swatches, sample markers or lines) are a button that opens a
+  small picker (`color-picker.js`): ten preset colours, "Custom…" (the device's own picker) and Reset. A shading
+  layer gets a five-step ramp from the chosen colour (`theme.rampFrom`), running light-to-dark on the light map
+  and dark-to-light on the dark one, as the theme's own ramp does; points, lines and areas take it directly.
+  Both maps recolour (the globe gives each layer its own marker images). Link: `colors=news-impact@2f9e44`.
+- **Comparison copies:** the colour swatch in the "Comparing sizes" list opens the same picker; the colour is kept
+  with the copy in the link (`compare=US@20.50/12.00@2f9e44`).
+- **Defaults:** the user then chose default colours for six shading layers, for everyone (`LAYER_COLORS` in
+  theme.js): Currency areas lime `#82c91e`, Currency value green `#2f9e44`, Languages teal `#1098ad`,
+  Population brown `#8c5a3c`, Relations pink `#d6336c`, Travel advisories red `#e03131`. News impact keeps
+  the theme's blue. Reset goes back to these; picking a layer's default leaves no entry in the link.
+
+### D31. Relations follow the selection (2026-12-01)
+
+Relations shows the ties of the country selected on the map: selecting a country (or switching Relations on with
+one selected) points its "Relations of" at that country, where Relations has it among its choices
+(`FOLLOWS_SELECTION` in main.js). The drop-down still picks any other country until the next selection. A link
+that spells out a choice keeps it (`relations.with=US` with France's card open stays the US); without one, it
+follows the link's selected country.

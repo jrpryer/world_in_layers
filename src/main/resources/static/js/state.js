@@ -10,6 +10,8 @@
  *   ?layers=airports&airport=JFK   (an airport's card)
  *   ?flight=AA100   (a flight's card and route; the Flights tool)
  *   ?mode=3d&lock=1   (the globe, kept: zooming never switches between the flat map and the globe by itself)
+ *   ?compare=US@20.50/12.00,IN@...   (size comparisons: bright copies of the US and India, moved over Africa)
+ *   ?colors=news-impact@2f9e44   (a layer recoloured from its legend: News impact in green)
  */
 // the map opens with no data layers on: the visitor picks what to see (2026-12-01)
 const DEFAULT_LAYERS = [];
@@ -53,6 +55,18 @@ export function readState(search = window.location.search) {
     airport: /^[A-Za-z0-9]{3,4}$/.test(params.get('airport') || '') ? params.get('airport').toUpperCase() : null,
     // a flight's card, by its number, e.g. flight=AA100
     flight: /^[A-Za-z0-9]{3,8}$/.test(params.get('flight') || '') ? params.get('flight').toUpperCase() : null,
+    // size-comparison copies: a country or region code and where its middle is now, e.g. compare=US@20.50/12.00,FR@...
+    // ...and its colour, if the visitor changed it: compare=US@20.50/12.00@2f9e44
+    compare: (params.get('compare') || '').split(',').map((entry) => {
+      const [code, at, hex] = entry.split('@');
+      const to = (at || '').split('/').map(Number);
+      const color = /^[0-9a-f]{6}$/i.test(hex || '') ? `#${hex.toLowerCase()}` : null;
+      return code && /^[A-Za-z0-9-]{2,40}$/.test(code) && to.length === 2 && to.every(Number.isFinite) ? { code, to, color } : null;
+    }).filter(Boolean).slice(0, 6),
+    // layers the visitor recoloured from their legend: colors=news-impact@2f9e44,currency-value@e8590c
+    colors: Object.fromEntries((params.get('colors') || '').split(',').map((entry) => entry.split('@'))
+      .filter(([id, hex]) => /^[a-z0-9-]{1,40}$/.test(id || '') && /^[0-9a-f]{6}$/i.test(hex || ''))
+      .map(([id, hex]) => [id, `#${hex.toLowerCase()}`])),
     options,
     view,
   };
@@ -82,6 +96,13 @@ export function writeState(state) {
     if (state.flight) {
       params.set('flight', state.flight);
     }
+    if (state.compare?.length) {
+      params.set('compare', state.compare
+        .map((c) => `${c.code}@${c.to[0].toFixed(2)}/${c.to[1].toFixed(2)}${c.color ? `@${c.color.slice(1)}` : ''}`).join(','));
+    }
+    if (state.colors && Object.keys(state.colors).length) {
+      params.set('colors', Object.entries(state.colors).map(([id, hex]) => `${id}@${hex.slice(1)}`).join(','));
+    }
     if (state.theme) {
       params.set('theme', state.theme);
     }
@@ -102,7 +123,7 @@ export function writeState(state) {
       const [x, y] = state.view.center;
       params.set('view', `${state.view.zoom.toFixed(2)}/${Math.round(x)}/${Math.round(y)}`);
     }
-    const query = params.toString().replaceAll('%2C', ',').replaceAll('%2F', '/');
+    const query = params.toString().replaceAll('%2C', ',').replaceAll('%2F', '/').replaceAll('%40', '@');
     history.replaceState(null, '', `${window.location.pathname}?${query}`);
   }, 150);
 }

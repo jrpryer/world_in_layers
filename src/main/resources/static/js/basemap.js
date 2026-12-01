@@ -236,6 +236,23 @@ export function createBasemap(getTheme) {
   }
   const planes = new ol.layer.Vector({ ...LIVE, source: planeSource, style: planeStyle, zIndex: 28 });
 
+  // size comparisons (compare.js): bright copies of countries or states, dragged about to compare true sizes
+  const compareSource = new ol.source.Vector();
+  function compareStyle(feature) {
+    const t = getTheme();
+    if (feature.get('role') === 'label') {
+      return new ol.style.Style({
+        text: new ol.style.Text({
+          text: feature.get('label'), font: '700 12px system-ui, -apple-system, "Segoe UI", sans-serif', overflow: true,
+          fill: new ol.style.Fill({ color: t.ink }), stroke: new ol.style.Stroke({ color: t.surface, width: 3.5 }),
+        }),
+      });
+    }
+    const color = feature.get('color');
+    return new ol.style.Style({ fill: new ol.style.Fill({ color: withAlpha(color, 0.55) }), stroke: new ol.style.Stroke({ color, width: 1.5 }) });
+  }
+  const compare = new ol.layer.Vector({ ...LIVE, source: compareSource, style: compareStyle, zIndex: 27 });
+
   /** A lon/lat path as line pieces, split where it crosses the 180° meridian so it doesn't streak across the map. */
   function splitAtAntimeridian(path) {
     const pieces = [[]];
@@ -347,7 +364,7 @@ export function createBasemap(getTheme) {
   }
 
   return {
-    layers: [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, planes, route, pin],
+    layers: [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, compare, planes, route, pin],
     detailReady,
 
     /** Loads the world-view shapes (awaited) and starts loading the detailed ones in the background. */
@@ -622,6 +639,34 @@ export function createBasemap(getTheme) {
       }
     },
 
+    /**
+     * The size-comparison copies (compare.js), already moved and cut for this map:
+     * [{ id, color, label, polygons: lon/lat polygon coordinates, labelAt: [lon, lat] }].
+     */
+    setComparisons(items) {
+      compareSource.clear(true);
+      compareSource.addFeatures(items.flatMap((c) => [
+        new ol.Feature({ geometry: new ol.geom.MultiPolygon(c.polygons).transform(LON_LAT, EQUAL_EARTH), id: c.id, color: c.color, role: 'shape' }),
+        new ol.Feature({ geometry: new ol.geom.Point(ol.proj.fromLonLat(c.labelAt, EQUAL_EARTH)), id: c.id, label: c.label, role: 'label' }),
+      ]));
+    },
+
+    /** The id of the comparison copy under a pixel (the top one), or null. */
+    comparisonAt(olMap, pixel) {
+      let id = null;
+      olMap.forEachFeatureAtPixel(pixel, (f) => {
+        id = f.get('id');
+        return true;
+      }, { layerFilter: (layer) => layer === compare, hitTolerance: 2 });
+      return id;
+    },
+
+    /** A feature's shape in lon/lat polygon coordinates (for a comparison copy): [[outer, holes...], ...]. */
+    lonLatPolygons(feature) {
+      const g = feature.getGeometry().clone().transform(EQUAL_EARTH, LON_LAT);
+      return g.getType() === 'Polygon' ? [g.getCoordinates()] : g.getType() === 'MultiPolygon' ? g.getCoordinates() : [];
+    },
+
     /** Drops a labelled pin, e.g. on a city or mountain found with the search box. */
     setPin(lonLat, label) {
       pinSource.clear(true);
@@ -669,7 +714,7 @@ export function createBasemap(getTheme) {
       fixed = buildFixedStyles(getTheme());
       countryStyles = new Map();
       planeStyles.clear();
-      for (const layer of [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, planes, route, pin]) {
+      for (const layer of [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, compare, planes, route, pin]) {
         layer.changed();
       }
     },

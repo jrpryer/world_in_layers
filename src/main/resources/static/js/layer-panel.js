@@ -32,20 +32,23 @@ function checkbox(checked) {
   return input;
 }
 
-/** A small key badge: "hold 2 to show this layer, Shift + 2 to switch it on or off". */
-function keyHint(key, what) {
+/** A small key badge: "hold 2 to show this layer, Shift + 2 to switch it on or off" (or them, for a group). */
+function keyHint(key, what, plural = false) {
   if (!key) {
     return [];
   }
   const kbd = el('kbd', 'key-hint', key);
-  kbd.title = `Hold ${key} to show ${what} for as long as the key is down. Shift + ${key} switches it on or off.`;
+  kbd.title = `Hold ${key} to show ${what} for as long as the key is down. Shift + ${key} switches ${plural ? 'them' : 'it'} on or off.`;
   return [kbd];
 }
 
 /**
- * @param keys number keys that show a layer while held: { base: { subdivisions: '1' }, layers: { 'news-impact': '2' } }
+ * @param keys number keys that show a layer while held: { base: { subdivisions: '1' }, layers: { 'news-impact': '2' },
+ *             groups: { Travel: '9' } } (a group's key is for all its layers at once, and sits on its heading)
  */
-export function createLayerPanel(root, { descriptors, state, onToggle, onOption, onBase, keys = { base: {}, layers: {} } }) {
+export function createLayerPanel(root, {
+  descriptors, state, onToggle, onOption, onBase, keys = { base: {}, layers: {}, groups: {} },
+}) {
   const rows = new Map();
   const baseInputs = new Map();
   const selects = new Map(); // "layer id|option key" -> its drop-down
@@ -71,7 +74,9 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
   for (const d of descriptors) {
     if (!groups.has(d.group)) {
       const group = el('section', 'layer-group');
-      group.append(el('h3', null, d.group));
+      const heading = el('h3', 'layer-group-head', d.group);
+      heading.append(...keyHint(keys.groups?.[d.group], `every ${d.group} layer`, true));
+      group.append(heading);
       groups.set(d.group, group);
       root.append(group);
     }

@@ -5,6 +5,7 @@
  *
  * Colour rules (dataviz reference palette):
  *  - REGION_SHADING: one blue sequential ramp, 5 equal classes; countries without data keep the land colour.
+ *  Any layer can be given a colour of its own from its legend (main.js, the visitor's pick): paletteOf.
  *  - AREAS: translucent aqua shapes on their own map layer; fill gets denser as `value` rises.
  *  - LINES: aqua strokes; POINTS: orange markers.
  *  Blue, orange and aqua are the three hues that stay distinguishable for colour-blind viewers in every
@@ -15,7 +16,10 @@
  * AREAS (12) < LINES (15) < POINTS (20), so small marks are never buried under large shapes.
  */
 import { EQUAL_EARTH, LON_LAT } from './projection.js';
-import { withAlpha } from './theme.js';
+import { withAlpha, layerTheme } from './theme.js';
+
+/** A layer's colours: the theme's, or the one the visitor picked for it from its legend (main.js). */
+const paletteOf = (descriptor, ctx) => layerTheme(ctx.theme(), descriptor.id, ctx.layerColor);
 import { LIVE } from './basemap.js';
 
 // Created on first use: Equal Earth must be registered (main.js) before a format can project into it.
@@ -85,7 +89,7 @@ export function radiusFor(value, legend, sizeFactor = 1) {
 
 export function createRenderer(descriptor, ctx) {
   switch (descriptor.kind) {
-    case 'REGION_SHADING': return shadingRenderer(ctx);
+    case 'REGION_SHADING': return shadingRenderer(descriptor, ctx);
     case 'AREAS': return areasRenderer(descriptor, ctx);
     case 'LINES': return linesRenderer(descriptor, ctx);
     case 'POINTS': return pointsRenderer(descriptor, ctx);
@@ -94,12 +98,12 @@ export function createRenderer(descriptor, ctx) {
 }
 
 /** Colours the base map's country shapes. Only one shading layer is on at a time. */
-function shadingRenderer(ctx) {
+function shadingRenderer(descriptor, ctx) {
   let current = null;
   let visible = true;
   const apply = () => {
     ctx.basemap.setShading(current && visible
-      ? { values: current.values, colorFor: (v) => rampColor(v, current.legend, ctx.theme().ramp) }
+      ? { values: current.values, colorFor: (v) => rampColor(v, current.legend, paletteOf(descriptor, ctx).ramp) }
       : null);
   };
   return {
@@ -184,7 +188,7 @@ function pointsRenderer(descriptor, ctx) {
     const key = `${marker}|${radius}`;
     let style = cache.get(key);
     if (!style) {
-      const t = ctx.theme();
+      const t = paletteOf(descriptor, ctx);
       const fill = new ol.style.Fill({ color: withAlpha(markerColor(marker, t), 0.78) });
       const stroke = new ol.style.Stroke({ color: t.surface, width: 1.5 }); // a ring separates overlapping markers
       const image = marker === 'circle'
@@ -205,7 +209,7 @@ function areasRenderer(descriptor, ctx) {
     const step = areaStep(feature.get('value'), legend);
     let style = cache.get(step);
     if (!style) {
-      const t = ctx.theme();
+      const t = paletteOf(descriptor, ctx);
       style = new ol.style.Style({
         fill: new ol.style.Fill({ color: withAlpha(t.areas, AREA_ALPHAS[step]) }),
         stroke: new ol.style.Stroke({ color: withAlpha(t.areas, 0.9), width: 1.25 }),
@@ -222,7 +226,7 @@ function linesRenderer(descriptor, ctx) {
     const width = Math.round((1 + scale(feature.get('value'), legend) * 4) * 2) / 2;
     let style = cache.get(width);
     if (!style) {
-      style = new ol.style.Style({ stroke: new ol.style.Stroke({ color: withAlpha(ctx.theme().lines, 0.85), width }) });
+      style = new ol.style.Style({ stroke: new ol.style.Stroke({ color: withAlpha(paletteOf(descriptor, ctx).lines, 0.85), width }) });
       cache.set(width, style);
     }
     return style;
@@ -275,7 +279,7 @@ export function legendElement(descriptor, data, ctx) {
   if (!legend) {
     return null;
   }
-  const t = ctx.theme();
+  const t = paletteOf(descriptor, ctx);
   const root = el('div', 'legend');
   root.append(el('div', 'legend-title', legend.title));
 
@@ -293,7 +297,7 @@ export function legendElement(descriptor, data, ctx) {
     noDataSwatch.style.background = t.land;
     noData.append(noDataSwatch, document.createTextNode('Not used'));
     classes.append(noData);
-    root.append(classes);
+    root.append(colorTarget(classes, descriptor, ctx));
   }
   else if (descriptor.kind === 'REGION_SHADING') {
     const ramp = el('div', 'legend-ramp');
@@ -308,7 +312,7 @@ export function legendElement(descriptor, data, ctx) {
     }
     const noData = el('div', 'legend-nodata');
     noData.append(el('i'), document.createTextNode(legend.scale === 'log' ? 'No data · log scale' : 'No data'));
-    root.append(ramp, ticks, noData);
+    root.append(colorTarget(ramp, descriptor, ctx), ticks, noData);
   }
   else if (descriptor.kind === 'AREAS') {
     const ramp = el('div', 'legend-ramp');
@@ -320,7 +324,7 @@ export function legendElement(descriptor, data, ctx) {
     }
     const ticks = el('div', 'legend-ticks');
     ticks.append(el('span', null, formatValue(legend.min, legend)), el('span', null, formatValue(legend.max, legend)));
-    root.append(ramp, ticks);
+    root.append(colorTarget(ramp, descriptor, ctx), ticks);
   }
   else if (descriptor.kind === 'POINTS') {
     const sizes = el('div', 'legend-sizes');
@@ -339,7 +343,7 @@ export function legendElement(descriptor, data, ctx) {
       figure.append(dot, el('figcaption', null, caption));
       sizes.append(figure);
     }
-    root.append(sizes);
+    root.append(colorTarget(sizes, descriptor, ctx));
   }
   else if (descriptor.kind === 'LINES') {
     const sizes = el('div', 'legend-sizes legend-line');
@@ -351,7 +355,31 @@ export function legendElement(descriptor, data, ctx) {
       figure.append(line, el('figcaption', null, formatValue(value, legend)));
       sizes.append(figure);
     }
-    root.append(sizes);
+    root.append(colorTarget(sizes, descriptor, ctx));
   }
   return root;
+}
+
+/**
+ * The coloured part of a legend (the ramp, the class swatches, the sample markers or lines) as a button that
+ * opens the colour picker for the layer (ctx.pickColor, main.js): the visitor can give layers colours of their own.
+ */
+function colorTarget(node, descriptor, ctx) {
+  if (!ctx.pickColor) {
+    return node;
+  }
+  node.classList.add('legend-colors');
+  node.title = `Click to change the colour of ${descriptor.title}`;
+  node.tabIndex = 0;
+  node.setAttribute('role', 'button');
+  node.setAttribute('aria-label', `Change the colour of ${descriptor.title}`);
+  const pick = () => ctx.pickColor(descriptor, node);
+  node.addEventListener('click', pick);
+  node.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      pick();
+    }
+  });
+  return node;
 }
