@@ -27,28 +27,14 @@
   <div id="map" class="map" tabindex="0" aria-label="World map in the Equal Earth projection. Use the search box to choose a country."></div>
   <div id="globe" class="globe" aria-label="3D globe. Drag to turn it, scroll to zoom, or use the search box to choose a place." hidden></div>
 
-  <div class="view-controls card" role="group" aria-label="Map view">
-    <div class="view-switch" role="group" aria-label="Map type">
-      <button type="button" data-view="2d" aria-pressed="true" title="Flat map (Equal Earth)">2D</button>
-      <button type="button" data-view="3d" aria-pressed="false" title="Globe">3D</button>
-    </div>
-    <!-- locks the map type: no automatic hand-over between 2D and 3D when zooming (title set by main.js) -->
-    <button type="button" id="view-lock" class="icon-button view-lock" aria-pressed="false" aria-label="Lock the map type">
-      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-        <rect x="5" y="11" width="14" height="10" rx="2"/>
-        <path class="shackle-closed" d="M8 11V8a4 4 0 0 1 8 0v3"/>
-        <path class="shackle-open" d="M8 11V8a4 4 0 0 1 7.7-1.5"/>
-      </svg>
-    </button>
-    <button type="button" id="zoom-in" class="icon-button" aria-label="Zoom in" title="Zoom in">+</button>
-    <button type="button" id="zoom-out" class="icon-button" aria-label="Zoom out" title="Zoom out">−</button>
-  </div>
-
   <div id="loading" class="loading" role="status">Loading map…</div>
 
   <header class="topbar card">
     <div class="brand">
       <h1>World in Layers</h1>
+      <!-- every source and credit, in one place (filled by main.js); open on arrival, as OpenStreetMap asks -->
+      <button type="button" id="credits-button" class="info-button" aria-expanded="false" aria-controls="credits"
+        aria-label="Sources and credits" title="Sources and credits">i</button>
       <span class="projection-tag" title="An equal-area projection: every country is shown at its true relative size. Endorsed by the UN General Assembly in 2026.">Equal Earth</span>
       <div class="theme-switch" role="group" aria-label="Colour theme">
         <button type="button" data-theme-choice="auto" title="Theme: follow my system" aria-label="Theme: follow my system">◐</button>
@@ -57,11 +43,12 @@
       </div>
     </div>
     <div class="search">
-      <label class="visually-hidden" for="country-search">Find a country, state, city, or geographic feature</label>
-      <input id="country-search" type="search" placeholder="Find a country, state, city, or geographic feature" autocomplete="off"
+      <label class="visually-hidden" for="country-search">Find a place, an airport, or a flight by its number</label>
+      <input id="country-search" type="search" placeholder="Find a place, airport or flight (e.g. BA286)" autocomplete="off"
         role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="search-results">
       <ul id="search-results" class="search-results card" role="listbox" hidden></ul>
     </div>
+    <section id="credits" class="credits" aria-label="Sources and credits" hidden></section>
   </header>
 
   <aside id="layer-panel" class="card layer-panel" aria-label="Map layers">
@@ -75,7 +62,6 @@
     </div>
     <p id="update-status" class="update-status" aria-live="polite"></p>
     <div id="layer-list" class="layer-list"></div>
-    <p class="panel-foot"><a href="https://github.com/jrpryer/world_in_layers" target="_blank" rel="noopener noreferrer">Source</a></p>
   </aside>
 
   <aside id="country-panel" class="card country-panel" aria-label="Country details" aria-live="polite" hidden></aside>
@@ -84,6 +70,8 @@
   <div id="popup" class="popup card" hidden></div>
   <div id="popup-3d" class="popup popup-3d card" hidden></div>
 
+  <!-- the timeline and, to its right, the map controls: kept clear of the layer panel and the cards (map.css) -->
+  <div class="bottom-bar">
   <footer id="timeline" class="card timeline" aria-label="Timeline">
     <div class="timeline-row">
       <button id="timeline-prev" class="icon-button" type="button" title="Earlier" aria-label="Earlier">‹</button>
@@ -98,8 +86,29 @@
     </div>
     <div class="timeline-foot">
       <p id="timeline-note" class="timeline-note"></p>
-      <p id="attribution" class="attribution"></p>
     </div>
   </footer>
+
+  <div class="view-controls card" role="group" aria-label="Map view">
+    <div class="view-type">
+      <div class="view-switch" role="group" aria-label="Map type">
+        <button type="button" data-view="2d" aria-pressed="true" title="Flat map (Equal Earth)">2D</button>
+        <button type="button" data-view="3d" aria-pressed="false" title="Globe">3D</button>
+      </div>
+      <!-- beside both: locks the map type, so zooming never hands over between 2D and 3D (title set by main.js) -->
+      <button type="button" id="view-lock" class="view-lock" aria-pressed="false" aria-label="Lock the map type">
+        <svg viewBox="0 0 12 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="1.5" y="11" width="9" height="8" rx="1.5"/>
+          <path class="shackle-closed" d="M3.5 11V8a2.5 2.5 0 0 1 5 0v3"/>
+          <path class="shackle-open" d="M3.5 11V6a2.5 2.5 0 0 1 5 0"/>
+        </svg>
+      </button>
+    </div>
+    <div class="zoom-buttons">
+      <button type="button" id="zoom-out" class="icon-button" aria-label="Zoom out" title="Zoom out">−</button>
+      <button type="button" id="zoom-in" class="icon-button" aria-label="Zoom in" title="Zoom in">+</button>
+    </div>
+  </div>
+  </div>
 </body>
 </html>

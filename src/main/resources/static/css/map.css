@@ -151,16 +151,35 @@ h1, h2, h3 { margin: 0; }
   text-shadow: 0 0 2px var(--surface), 0 0 2px var(--surface), 0 0 2px var(--surface);
 }
 
-/* 2D / 3D switch and zoom buttons, bottom-right above the timeline (they work in both modes) */
-.view-controls { right: 16px; bottom: 112px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
-.view-switch { display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; }
+/*
+ * Along the bottom: the timeline and, to its right, the map controls (2D / 3D with its lock, zoom), both
+ * in one bar kept clear of the card on the right, so a card can use the whole height of the screen.
+ */
+.bottom-bar {
+  position: fixed; left: 16px; right: 16px; bottom: 16px; z-index: 10;
+  display: flex; justify-content: center; align-items: flex-end; gap: 8px; pointer-events: none;
+}
+.bottom-bar > * { pointer-events: auto; }
+.bottom-bar > .card { position: relative; } /* laid out by the bar, not fixed like other cards */
+@media (min-width: 761px) {
+  body:has(#country-panel:not([hidden])) .bottom-bar { right: 372px; }
+}
+.view-controls { position: relative; flex: none; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
+.view-type { display: flex; gap: 3px; }
+.view-switch { display: flex; flex-direction: column; width: 34px; border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden; }
 .view-switch button { border: 0; background: transparent; padding: 4px 0; font-size: 12px; font-weight: 700; color: var(--muted); cursor: pointer; }
 .view-switch button + button { border-top: 1px solid var(--hairline); }
 .view-switch button[aria-pressed="true"] { background: var(--control); color: var(--ink); }
-.view-controls .icon-button { width: 34px; height: 30px; font-size: 16px; }
-/* the lock under the 2D / 3D switch: open shackle while zooming may switch, closed and highlighted once kept */
-.view-lock { color: var(--muted); }
-.view-lock svg { display: block; width: 15px; height: 15px; margin: auto; }
+.zoom-buttons { display: flex; gap: 3px; }
+.zoom-buttons .icon-button { flex: 1; width: auto; height: 26px; font-size: 15px; }
+/* the lock: a slim bar the height of both 2D and 3D, beside them. Open shackle while zooming may switch type,
+   closed and highlighted once kept */
+.view-lock {
+  width: 16px; padding: 0; display: flex; align-items: center; justify-content: center; cursor: pointer;
+  border: 1px solid var(--hairline); border-radius: 8px; background: transparent; color: var(--muted);
+}
+.view-lock:hover { background: var(--control-hover); }
+.view-lock svg { display: block; width: 10px; height: 20px; }
 .view-lock[aria-pressed="true"] { color: var(--accent); background: var(--control); }
 .view-lock[aria-pressed="true"] .shackle-open, .view-lock[aria-pressed="false"] .shackle-closed { display: none; }
 .popup.popup-3d { position: fixed; transform: translate(-50%, calc(-100% - 14px)); z-index: 26; }
@@ -213,16 +232,37 @@ h1, h2, h3 { margin: 0; }
   display: flex; flex-direction: column; gap: 8px;
   z-index: 12; /* above the layer panel, so search suggestions can overlap it */
 }
-.brand { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 8px; }
+/* one row: title, [i], projection, theme (a second row would push the bar into the layer panel below) */
+.brand { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 6px; }
 .brand h1 { font-size: 17px; letter-spacing: 0.01em; }
 .projection-tag { font-size: 11px; color: var(--muted); cursor: help; border-bottom: 1px dotted var(--muted); }
+
+/* the [i] by the title and its box: every source and credit in one place */
+.info-button {
+  align-self: center; flex: none; width: 18px; height: 18px; padding: 0; border-radius: 50%; cursor: pointer;
+  border: 1px solid var(--hairline); background: transparent; color: var(--muted);
+  font: italic 700 11px/16px Georgia, "Times New Roman", serif;
+}
+.info-button:hover, .info-button[aria-expanded="true"] { background: var(--control); color: var(--ink); }
+.credits {
+  position: absolute; top: calc(100% + 8px); left: -1px; width: min(360px, calc(100vw - 24px));
+  max-height: min(70vh, 560px); overflow-y: auto; padding: 10px 14px 12px; font-size: 12px; line-height: 1.45;
+  background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; box-shadow: var(--shadow);
+}
+.credits[hidden] { display: none; }
+.credits h3 { margin: 10px 0 3px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.credits h3:first-child { margin-top: 0; }
+.credits ul { list-style: none; margin: 0; padding: 0; }
+.credits li { padding: 1px 0; color: var(--ink-2); }
+.credits li strong { color: var(--ink); font-weight: 600; }
+.credits .credits-foot { margin: 10px 0 0; padding-top: 8px; border-top: 1px solid var(--hairline); color: var(--muted); }
 .theme-switch {
   margin-left: auto; align-self: center; flex: none; display: inline-flex;
   border: 1px solid var(--hairline); border-radius: 8px; overflow: hidden;
 }
 .theme-switch button {
   border: 0; background: transparent; color: var(--ink-2); cursor: pointer;
-  padding: 1px 0; font-size: 13px; line-height: 18px; width: 26px;
+  padding: 1px 0; font-size: 13px; line-height: 18px; width: 24px;
 }
 .theme-switch button + button { border-left: 1px solid var(--hairline); }
 .theme-switch button:hover { background: var(--control-hover); }
@@ -257,8 +297,7 @@ h1, h2, h3 { margin: 0; }
 .update-status.error { color: var(--error); }
 .layer-panel.collapsed .update-status { display: none; }
 .layer-list { overflow-y: auto; padding: 0 12px 8px; }
-.layer-panel.collapsed .layer-list, .layer-panel.collapsed .panel-foot { display: none; }
-.panel-foot { margin: 0; padding: 8px 12px 10px; border-top: 1px solid var(--hairline); color: var(--muted); font-size: 12px; }
+.layer-panel.collapsed .layer-list { display: none; }
 
 .layer-group { margin-top: 10px; }
 .layer-group h3 {
@@ -319,8 +358,8 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 /* ---------------------------------------------------------------- country panel */
 
 .country-panel {
-  /* ends above the 2D/3D and zoom buttons (bottom 112px, about 130px tall) so it never covers them */
-  top: 16px; right: 16px; width: 340px; max-height: calc(100vh - 16px - 252px);
+  /* the whole right side: the timeline and map controls move left to make room (.bottom-bar) */
+  top: 16px; right: 16px; width: 340px; max-height: calc(100vh - 32px);
   overflow-y: auto; padding: 14px 16px 16px;
 }
 .country-panel[hidden] { display: none; }
@@ -403,8 +442,8 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 /* ---------------------------------------------------------------- timeline */
 
 .timeline {
-  left: 50%; bottom: 16px; transform: translateX(-50%);
-  width: min(820px, calc(100vw - 32px)); padding: 10px 14px 8px;
+  /* in the bottom bar: as wide as it can be up to 820px, beside the map controls */
+  position: relative; flex: 0 1 820px; min-width: 0; padding: 10px 14px 8px;
 }
 .timeline-row { display: flex; align-items: center; gap: 10px; }
 /* the drawn track (timeline.js, D23): the range input under it is invisible but keeps the keyboard */
@@ -460,9 +499,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .timeline-foot { display: flex; gap: 16px; align-items: baseline; justify-content: space-between; margin-top: 2px; }
 .timeline-note { margin: 0; min-height: 16px; font-size: 12px; color: var(--muted); }
 .timeline-note:empty { display: none; } /* no note: no blank line (it matters on a phone, where it has a row of its own) */
-.timeline-foot .attribution { margin-left: auto; }
 .timeline.disabled .timeline-track, .timeline.disabled .timeline-label { opacity: 0.45; }
-.attribution { margin: 0; font-size: 10px; color: var(--muted); text-align: right; }
 
 /* ---------------------------------------------------------------- small screens */
 
@@ -470,14 +507,15 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   .topbar { left: 12px; right: 12px; top: 12px; width: auto; }
   .layer-panel { left: 12px; right: 12px; top: 112px; width: auto; max-height: 45vh; }
   .country-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-height: 55vh; z-index: 15; }
-  .timeline { width: calc(100vw - 24px); bottom: 12px; padding: 8px 10px 6px; }
+  /* on a phone the timeline takes the full width, with the map controls above it at the right */
+  .bottom-bar { left: 12px; right: 12px; bottom: 12px; flex-direction: column-reverse; align-items: flex-end; }
+  .bottom-bar .timeline { align-self: stretch; flex: none; } /* flex-basis would be its height in a column */
+  .timeline { padding: 8px 10px 6px; }
   .timeline-label { min-width: 0; font-size: 12px; }
   .timeline-ticks .tick-1925, .timeline-ticks .tick-1975 { display: none; }
   .ol-zoom { display: none; }
-  .view-controls { right: 12px; bottom: 100px; }
-  .view-controls .icon-button:not(.view-lock) { display: none; } /* pinch to zoom on phones; the lock stays */
+  .zoom-buttons { display: none; } /* pinch to zoom on phones; the lock stays */
   .timeline-foot { flex-direction: column; gap: 0; }
-  .attribution { text-align: left; }
 }
 
 /* a state of the past: a short introduction from Wikipedia */

@@ -120,7 +120,8 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
     const summary = el('div', 'layer-summary');
     const status = el('div', 'layer-status');
     status.setAttribute('aria-live', 'polite');
-    body.append(legend, summary, status, el('div', 'layer-source', `Source: ${d.attribution}`));
+    // the layer's source is credited in the credits box by the title (main.js), not repeated here
+    body.append(legend, summary, status);
 
     input.addEventListener('change', () => onToggle(d, input.checked));
     wrap.append(row, body);

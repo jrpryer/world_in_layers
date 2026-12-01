@@ -96,7 +96,30 @@ sudo systemctl enable world-in-layers
 in `/opt/world-in-layers/app.jar`, starts the service and waits for it to report healthy. On its first
 start the app creates its tables, and within a minute it begins collecting news.
 
-### 7. Publish it with a Cloudflare Tunnel
+### 7. The globe's countries and regions
+
+The globe draws countries, states and provinces from one tile file (about 330 MB), built from Overture Maps
+(OpenStreetMap's borders and coastlines, so they match the close-up map at every zoom). It isn't in git: build
+it once, on your development machine or on the server. The build streams about 5 GB from Overture's public
+bucket, keeps about 0.6 GB, and needs a few GB of memory for a minute or two:
+
+```bash
+./mvnw -q -f tools/divisions/pom.xml compile exec:java -Dexec.mainClass=io.github.jrpryer.worldinlayers.divisions.FetchDivisions
+./mvnw -q -f tools/divisions/pom.xml exec:java -Dexec.mainClass=io.github.jrpryer.worldinlayers.divisions.BuildDivisionTiles
+```
+
+Then put it where the app reads it (built elsewhere? `scp` it to the server first):
+
+```bash
+sudo install -d -m 755 /var/lib/world-in-layers
+sudo install -m 644 tools/divisions/work/divisions.pmtiles /var/lib/world-in-layers/
+```
+
+`env.example` already points the app there (`DIVISIONS_TILES`). A rebuilt file is picked up within ten
+seconds, with no restart. Without it the globe still works, with the flat map's simpler shapes.
+See [`tools/divisions/README.md`](tools/divisions/README.md) for refreshing the shapes.
+
+### 8. Publish it with a Cloudflare Tunnel
 
 1. In the Cloudflare dashboard, open **Zero Trust → Networks → Tunnels** and **create a tunnel** (type
    *Cloudflared*), named e.g. `world-in-layers`. Cloudflare shows an install command with a token.
@@ -114,7 +137,7 @@ the certificate.
 
 (Prefer the tunnel's settings in a file? See `deploy/cloudflared.yml.example`.)
 
-### 8. Firewall
+### 9. Firewall
 
 With the tunnel, nothing needs to come in except SSH. With `ufw`:
 
@@ -124,7 +147,7 @@ sudo ufw allow ssh
 sudo ufw enable && sudo systemctl enable --now ufw
 ```
 
-### 9. Nightly backups
+### 10. Nightly backups
 
 ```bash
 sudo install -d -m 700 -o postgres -g postgres /var/backups/world-in-layers
@@ -243,6 +266,8 @@ password in `config/application.properties`.) The public site picks up every cha
   every load, so an update shows at once.
 - **Map tiles** for the globe's close-up (OpenStreetMap, via OpenFreeMap) are fetched by the server and cached
   in memory (64 MB), so visitors' browsers only ever talk to your site.
+- **Countries and regions** on the globe and the flat map's states come from Overture Maps (ODbL, derived from
+  OpenStreetMap); the map credits them. The globe's tile file is read straight from disk (step 7).
 - **Memory:** the service caps the Java heap at 768 MB (`-Xmx768m` in the service file); raise it there if
   the log shows out-of-memory errors.
 - **Port:** the app listens on `127.0.0.1:8080`. To change it, set `PORT` in `/etc/world-in-layers/env` and the

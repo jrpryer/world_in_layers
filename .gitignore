@@ -43,3 +43,7 @@ target/
 # Local secrets: never commit
 .db_pass
 config/application.properties
+
+# Overture divisions: downloaded data and built tiles (tools/divisions)
+tools/divisions/work/
+tools/divisions/target/

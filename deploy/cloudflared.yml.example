@@ -1,4 +1,4 @@
-# The Cloudflare Tunnel's settings in a file, instead of in the dashboard (DEPLOY.md, step 7, uses the
+# The Cloudflare Tunnel's settings in a file, instead of in the dashboard (DEPLOY.md, step 8, uses the
 # dashboard; this is the alternative). One-time, on the server:
 #
 #   cloudflared tunnel login                                   # opens a link to pick your domain

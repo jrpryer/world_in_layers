@@ -267,23 +267,128 @@ function applyBase() {
 
 function afterChange() {
   updateTimelineAvailability();
-  updateAttribution();
+  renderCredits();
   writeState(state);
   refreshCountry();
   globe.render();
 }
 
-function updateAttribution() {
-  const parts = [historyDate(state.at)
-    ? 'Borders: CShapes 2.0 (ETH Zürich, CC BY-NC-SA 4.0)' // the shown year's borders
-    : 'Borders: Natural Earth', 'Equal Earth projection'];
-  for (const e of active.values()) {
-    parts.push(`${e.descriptor.title}: ${e.descriptor.attribution}`);
+// ------------------------------------------------------------------ sources and credits
+
+const OSM_COPYRIGHT = 'https://www.openstreetmap.org/copyright';
+/** The open card's sources ("Leaders: Wikidata (CC0)"), from the country panel. */
+let cardSources = [];
+
+/**
+ * The credits box by the title: every source behind what's on screen (the map, the layers switched on, the
+ * open card), then the other layers. It replaces the credits line under the timeline and the "Source:" lines on
+ * cards and layers (the user's call, 2026-12-01).
+ */
+function renderCredits() {
+  const box = $('credits');
+  const tiled = is3d() && globe.usesDivisionTiles();
+  const item = (text, href) => {
+    const li = document.createElement('li');
+    const cut = text.indexOf(': ');
+    const label = cut > 0 ? text.slice(0, cut) : null;
+    const rest = cut > 0 ? text.slice(cut + 2) : text;
+    if (label) {
+      li.append(line('strong', `${label}: `));
+    }
+    if (href) {
+      const a = line('a', rest);
+      a.href = href;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      li.append(a);
+    }
+    else {
+      li.append(document.createTextNode(rest));
+    }
+    return li;
+  };
+  const section = (title, items) => {
+    if (!items.length) {
+      return [];
+    }
+    const list = document.createElement('ul');
+    list.append(...items);
+    return [line('h3', title), list];
+  };
+  const map = [
+    item(`${tiled ? 'Countries, states and regions' : 'States and regions'}: © OpenStreetMap contributors, Overture Maps (ODbL)`, OSM_COPYRIGHT),
+    item(`${tiled ? 'List of countries' : 'Countries'}: Natural Earth (public domain)`),
+    ...(historyDate(state.at) ? [item('Borders of the year: CShapes 2.0, ETH Zürich (CC BY-NC-SA 4.0)')] : []),
+    ...(is3d() ? [item(DETAIL_ATTRIBUTION, OSM_COPYRIGHT)] : []),
+    ...(state.base.has('timezones') ? [item('Time zones: Natural Earth (public domain)')] : []),
+    item('Projection: Equal Earth (Šavrič, Patterson & Jenny, 2018)'),
+  ];
+  const on = [...active.values()].map((e) => item(`${e.descriptor.title}: ${e.descriptor.attribution}`));
+  const others = descriptors.filter((d) => !active.has(d.id)).map((d) => item(`${d.title}: ${d.attribution}`));
+  const foot = line('p', 'World in Layers is open source: ');
+  foot.className = 'credits-foot';
+  const code = line('a', 'its code on GitHub ↗');
+  code.href = 'https://github.com/jrpryer/world_in_layers';
+  code.target = '_blank';
+  code.rel = 'noopener noreferrer';
+  foot.append(code);
+  box.replaceChildren(
+    ...section('The map', map),
+    ...section('Layers on the map', on),
+    ...section('This card', cardSources.map((s) => item(s))),
+    ...section('Other layers', others),
+    foot,
+  );
+}
+
+/**
+ * How the credits box is open: 'arrival' (shown on arrival until the visitor does something, as OpenStreetMap's
+ * attribution guidelines ask: visible without having to click), 'hover', 'pinned' (clicked), or null.
+ */
+let creditsMode = null;
+
+function setCredits(mode) {
+  creditsMode = mode;
+  $('credits').hidden = !mode;
+  $('credits-button').setAttribute('aria-expanded', String(Boolean(mode)));
+}
+
+{
+  const button = $('credits-button');
+  const box = $('credits');
+  const canHover = window.matchMedia('(hover: hover)');
+  let leaving = 0;
+  button.addEventListener('click', () => setCredits(creditsMode === 'pinned' ? null : 'pinned'));
+  for (const target of [button, box]) {
+    target.addEventListener('mouseenter', () => {
+      clearTimeout(leaving);
+      if (canHover.matches && !creditsMode) {
+        setCredits('hover');
+      }
+    });
+    target.addEventListener('mouseleave', () => {
+      if (creditsMode === 'hover') {
+        leaving = setTimeout(() => creditsMode === 'hover' && setCredits(null), 250);
+      }
+    });
   }
-  if (is3d()) {
-    parts.push(DETAIL_ATTRIBUTION); // the globe's close-up layers
-  }
-  $('attribution').textContent = parts.join(' · ');
+  // a click or tap anywhere else closes it, as does scrolling the map (the arrival showing included)
+  document.addEventListener('pointerdown', (event) => {
+    if (creditsMode && !box.contains(event.target) && !button.contains(event.target)) {
+      setCredits(null);
+    }
+  }, true);
+  document.addEventListener('wheel', (event) => {
+    if (creditsMode && creditsMode !== 'pinned' && !box.contains(event.target)) {
+      setCredits(null);
+    }
+  }, { capture: true, passive: true });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && creditsMode) {
+      setCredits(null);
+    }
+  });
+  setCredits('arrival');
 }
 
 // ------------------------------------------------------------------ borders of the past
@@ -340,7 +445,7 @@ async function updateHistory() {
       }
       globe.render();
     }
-    updateAttribution();
+    renderCredits();
     return;
   }
   historyLoading = historyLoading || getJson('/data/borders-history.json').catch((err) => {
@@ -376,7 +481,7 @@ async function updateHistory() {
   catch (err) {
     console.warn("Historical borders failed to load; showing today's", err);
   }
-  updateAttribution();
+  renderCredits();
 }
 
 // ------------------------------------------------------------------ timeline
@@ -408,7 +513,7 @@ function updateTimelineAvailability() {
   }
   timeline.setEnabled(true);
   // no note while the timeline works: the borders follow the year shown, which goes without saying (the user's
-  // call, 2026-12-01); the line folds away when empty. The CShapes credit stays in the attribution line.
+  // call, 2026-12-01); the line folds away when empty. The CShapes credit is in the credits box (renderCredits).
   timeline.setNote('');
 }
 
@@ -425,6 +530,11 @@ const countryPanel = createCountryPanel($('country-panel'), {
   onFilter: (f, value) => filterLayer(f.descriptor, f.option.key, value),
   // an airport in the country card's Airports section
   onPickAirport: (code) => selectAirport(code),
+  // the card's sources go in the credits box, not on the card
+  onSources: (sources) => {
+    cardSources = sources;
+    renderCredits();
+  },
 });
 let countryController = null;
 /** The state, region, city or feature the visitor picked inside the selected country, if any. */
@@ -805,13 +915,14 @@ function clearCountry() {
 }
 
 /**
- * "Texas · state", "Highland · unitary district in Scotland". {@code get} reads one property of the state
- * (an OpenLayers feature on the flat map, a plain object on the globe).
+ * "Texas · state", "Scotland · country". {@code get} reads one property of the state (an OpenLayers feature on
+ * the flat map, a plain object on the globe). Older Natural Earth states also had a unit or region they sat in.
  */
 function describeSubdivision(get) {
   const where = [get('unit'), get('region')].filter(Boolean)[0];
   return {
-    name: get('name'), kind: get('type').toLowerCase() + (where ? ` in ${where}` : ''), parent: get('country'),
+    name: get('name'), kind: (get('type') || 'region').toLowerCase() + (where ? ` in ${where}` : ''),
+    parent: get('country') || basemap.feature(get('iso'))?.get('name') || '',
     code: get('code'), wikidata: get('wikidata'), subdivision: true, iso: get('iso'), unit: get('unit'), region: get('region'),
   };
 }
@@ -1347,7 +1458,8 @@ function zoneTooltip(get) {
 
 /** e.g. "Highland" / "Unitary district · Scotland · United Kingdom"; with shading on, the value leads. */
 function subdivisionTooltip(get) {
-  const where = [get('type'), get('unit') || get('region'), get('country')].filter(Boolean).join(' · ');
+  const country = get('country') || basemap.feature(get('iso'))?.get('name');
+  const where = [get('type'), get('unit') || get('region'), country].filter(Boolean).join(' · ');
   const shading = shadingEntry();
   const props = shading ? basemap.shadingFor(get('iso')) : null;
   return shading
@@ -2064,7 +2176,7 @@ function setMode(mode) {
   if (to3d) {
     const { lonLat, metresPerPixel } = globeViewForFlat();
     globe.lookAt(lonLat, metresPerPixel);
-    shown.catch((err) => {
+    shown.then(renderCredits, (err) => { // once loaded, the globe knows whose shapes it drew
       $('loading').hidden = false;
       $('loading').textContent = `The globe couldn't load: ${err.message}`;
     });
@@ -2075,7 +2187,7 @@ function setMode(mode) {
   renderLock();
   tooltip.hidden = true;
   hidePopup();
-  updateAttribution();
+  renderCredits();
   writeState(state);
   return to3d ? shown : Promise.resolve();
 }
@@ -2153,7 +2265,7 @@ async function start() {
     }
   }
   updateTimelineAvailability();
-  updateAttribution();
+  renderCredits();
   updateHistory(); // a link into the past opens with that year's borders
   loadUpdateStatus();
 

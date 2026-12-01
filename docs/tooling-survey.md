@@ -703,3 +703,31 @@ The user found D22's bold "Local time in Paris 09:02 AM standard time" line too 
 - **A lock under the 2D / 3D switch** (`lock=1` in the link) turns both automatic hand-overs off.
   - The map type then changes only with the switch, and the lock stays on.
   - The lock also shows on phones, where pinching causes hand-overs too.
+
+### D27. Countries and regions from Overture Maps (2026-12-01)
+
+The user saw three sets of shapes disagree on the globe's close-up: Natural Earth's 1:50m countries (fills,
+shading and clicks), its 1:10m states (lines running out to sea), and OpenStreetMap's own border lines (shown
+even with States off). They chose **OpenStreetMap everywhere, via Overture Maps' divisions** (option B) over
+Natural Earth trimmed to the coast. Detail was the priority, provided performance held up.
+
+- **The data:** countries, dependencies and first-level regions clipped to land, plus their land borders, from
+  Overture's release of 2026-11-18. `tools/divisions` (a separate Maven module; Planetiler 0.10.1, the newest for
+  Java 21, and DuckDB) fetches only those rows from the public bucket: ~90 s to stream ~5 GB, keeping ~0.6 GB.
+- **The globe** draws from one PMTiles archive (zoom 0–11, ~330 MB, 2.4M tiles), built in ~20 s and served from
+  disk by `DivisionTiles` at `/tiles/divisions/...` (with TileJSON). A rebuilt file is picked up within 10 s.
+  Without it the globe falls back to Natural Earth.
+  - One set of shapes for fills, shading, hover, selection and borders at every zoom; OpenStreetMap's own
+    border lines are no longer drawn. Fills stay solid close in, since they match the coast exactly.
+  - From the close-up map on, borders change from a gap in the land colour to an ink line, so they stand out
+    over roads and shading.
+- **The app's codes:** the tiles carry the app's own country code (Natural Earth, which keys the cards and data
+  layers). Overture's separate overseas places are filed under their country (`AppCountries.PART_OF`); disputed
+  areas go to the country the flat map has there. Regions are keyed by ISO 3166-2 (Overture's id where there's
+  none).
+- **The flat map's states** (`subdivisions.json`) come from the same regions. Each country is simplified as a
+  coverage (JTS), so neighbours share one border. 0.04° gives ~280k points and 5 MB, like Natural Earth's file.
+- **The meaning of "States, provinces & regions"** is now OpenStreetMap's first level: the UK's four nations,
+  France's 13 regions, Ireland's counties. Natural Earth's groupings (Scotland and so on) are no longer needed.
+  The search index and region flags are rebuilt from it (1,664 of 3,931 regions have a flag).
+- **Credits:** "© OpenStreetMap contributors, Overture Maps" (ODbL) in the map's credits line.

@@ -31,7 +31,8 @@ import org.w3c.dom.NodeList;
  *   java scripts/PrepareMapData.java borders    (country shapes only)
  *   java scripts/PrepareMapData.java languages  (languages only)
  *   java scripts/PrepareMapData.java currencies (currencies only)
- *   java scripts/PrepareMapData.java places     (subdivisions + the search index; needs the borders first)
+ *   java scripts/PrepareMapData.java places     (the search index; needs the borders, and subdivisions.json from
+ *                                               tools/divisions MakeFlatShapes, first)
  *
  * Outputs:
  *   src/main/resources/static/data/countries-110m.json   Natural Earth 1:110m countries (world view)
@@ -1227,14 +1228,11 @@ public class PrepareMapData {
 
 	// ------------------------------------------------------------------ subdivisions and the search gazetteer
 
-	/** Douglas-Peucker tolerance for subdivision outlines, in degrees (~2 km): under 2 pixels at the closest zoom. */
-	static final double SUBDIVISION_TOLERANCE = 0.02;
-
 	/**
-	 * Writes static/data/subdivisions.json (states, provinces, counties... with their region and country) and
-	 * static/data/places.json, the search index: countries, subdivisions and their regions (e.g. Scotland,
-	 * Canary Islands), cities, and named geographic features (mountain ranges, deserts, seas, lakes, rivers,
-	 * peaks). The index holds names and positions/extents only; no outlines.
+	 * Writes static/data/places.json, the search index: countries, states/provinces/regions (from
+	 * subdivisions.json, which tools/divisions MakeFlatShapes writes from Overture Maps), cities, and named
+	 * geographic features (mountain ranges, deserts, seas, lakes, rivers, peaks). The index holds names and
+	 * positions/extents only; no outlines.
 	 */
 	@SuppressWarnings("unchecked")
 	static void preparePlaces() throws Exception {
@@ -1253,81 +1251,23 @@ public class PrepareMapData {
 					str(props, "wikidata")));
 		}
 
-		// subdivisions (admin level 1): outlines for the map, plus search entries for each and for their regions
-		Map<String, Object> admin1 = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_admin_1_states_provinces.geojson"));
-		StringBuilder out = new StringBuilder("{\"type\":\"FeatureCollection\",\"source\":")
-				.append(Json.quote("Natural Earth " + NATURAL_EARTH_VERSION + " ne_10m_admin_1_states_provinces (public domain), simplified by scripts/PrepareMapData.java"))
-				.append(",\"features\":[");
-		Map<String, double[]> groupBoxes = new LinkedHashMap<>();
-		Map<String, String[]> groupInfo = new LinkedHashMap<>();
-		int written = 0;
-		for (Object f : (List<Object>) admin1.get("features")) {
+		// states, provinces and regions: the first level below the country, from Overture Maps (OpenStreetMap's), as
+		// the map draws them. tools/divisions MakeFlatShapes writes subdivisions.json; run it before this. Natural
+		// Earth's admin-1 and its groupings (Scotland, Île-de-France) are no longer used: those are regions now.
+		Path subdivisions = Path.of("src", "main", "resources", "static", "data", "subdivisions.json");
+		Map<String, Object> regions = (Map<String, Object>) Json.parse(Files.readString(subdivisions));
+		int listed = 0;
+		for (Object f : (List<Object>) regions.get("features")) {
 			Map<String, Object> feature = (Map<String, Object>) f;
 			Map<String, Object> props = (Map<String, Object>) feature.get("properties");
-			String iso = str(props, "iso_a2");
-			if (iso == null || !iso.matches("[A-Z]{2}")) {
-				continue;
-			}
-			String name = firstNonBlank(str(props, "name_en"), str(props, "name"));
-			if (name == null) {
-				continue;
-			}
-			String type = firstNonBlank(str(props, "type_en"), str(props, "type"), "Subdivision");
-			String country = countryNames.getOrDefault(iso, firstNonBlank(str(props, "admin"), iso));
-			String region = blankToNull(str(props, "region"));
-			if (region != null) {
-				region = region.replaceAll("\\bIs\\.(?=$|\\s)", "Islands"); // "Canary Is." -> "Canary Islands"
-			}
-			String unit = blankToNull(str(props, "geonunit"));
-			if (unit != null && unit.equals(str(props, "admin"))) {
-				unit = null; // only keep units that differ from the country, e.g. Scotland within the UK
-			}
-			if (region != null && (region.equals(name) || region.equals(unit) || region.equals(str(props, "admin")) || vague(region))) {
-				region = null;
-			}
-			Object geometry = simplifyGeometry((Map<String, Object>) feature.get("geometry"), SUBDIVISION_TOLERANCE, 3);
-			if (geometry == null) {
-				continue;
-			}
-			String code = firstNonBlank(str(props, "adm1_code"), iso + "-" + name);
-			Map<String, Object> keep = new LinkedHashMap<>();
-			keep.put("code", code);
-			keep.put("name", name);
-			keep.put("type", type);
-			keep.put("region", region);
-			keep.put("unit", unit);
-			keep.put("iso", iso);
-			keep.put("country", country);
-			keep.put("wikidata", blankToNull(str(props, "wikidataid")));
-			if (written++ > 0) {
-				out.append(',');
-			}
-			out.append("{\"type\":\"Feature\",\"id\":").append(Json.quote(code))
-					.append(",\"properties\":").append(Json.write(keep))
-					.append(",\"geometry\":").append(Json.write(geometry)).append('}');
-
-			double[] box = bbox(geometry);
-			String parent = (unit != null ? unit + ", " : region != null ? region + ", " : "") + country;
-			places.add(withWikidata(place(name, kindOf(type), parent, code, iso, center(box), box, 2), (String) keep.get("wikidata")));
-			for (String group : new String[] { unit, region }) {
-				if (group != null) {
-					String key = iso + "|" + group;
-					groupBoxes.merge(key, box, PrepareMapData::union);
-					groupInfo.putIfAbsent(key, new String[] { group, iso, country, group == unit ? "country within " + country : "region" });
-				}
-			}
+			double[] box = bbox(feature.get("geometry"));
+			String iso = str(props, "iso");
+			String country = countryNames.getOrDefault(iso, firstNonBlank(str(props, "country"), iso));
+			places.add(withWikidata(place(str(props, "name"), kindOf(str(props, "type")), country, str(props, "code"), iso,
+					center(box), box, 2), str(props, "wikidata")));
+			listed++;
 		}
-		out.append("]}");
-		Path subdivisions = Path.of("src", "main", "resources", "static", "data", "subdivisions.json");
-		Files.writeString(subdivisions, out, StandardCharsets.UTF_8);
-		System.out.printf("Wrote %d subdivisions to %s (%,d KB)%n", written, subdivisions, Files.size(subdivisions) / 1024);
-
-		groupBoxes.forEach((key, box) -> {
-			String[] info = groupInfo.get(key);
-			String kind = info[3].startsWith("country within") ? "country" : "region";
-			places.add(place(info[0], kind, info[3].startsWith("country within") ? info[2] + " (constituent country)" : info[2],
-					"group:" + key, info[1], center(box), box, 1));
-		});
+		System.out.printf("Listed %d regions from %s%n", listed, subdivisions);
 
 		// cities
 		// the full file rather than "_simple", which leaves out the Wikidata ids (used to find city flags)
@@ -1426,19 +1366,6 @@ public class PrepareMapData {
 			places.add(place(g.name(), g.kind(), g.detail(), null, null, center(g.box()), extent ? g.box() : null, g.rank()));
 		}
 		System.out.printf("  %s: %d named features%n", file, groups.size());
-	}
-
-	/** Regions named only by a compass direction ("South", "Northeast") say little on their own; they are skipped. */
-	static final Set<String> COMPASS_WORDS = Set.of("north", "south", "east", "west", "northeast", "northwest",
-			"southeast", "southwest", "central", "midwest", "centre", "center", "northern", "southern", "eastern", "western");
-
-	static boolean vague(String region) {
-		for (String word : region.toLowerCase(Locale.ROOT).split("[\\s-]+")) {
-			if (!COMPASS_WORDS.contains(word)) {
-				return false;
-			}
-		}
-		return true;
 	}
 
 	static String kindOf(String featureClass) {

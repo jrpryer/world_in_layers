@@ -104,6 +104,8 @@ function detailLayers(t) {
 const PLACE_LABELS = ['detail-place-city', 'detail-place-town', 'detail-place-village'];
 /** Airport names, shown while the Airports layer is on; a click opens the airport's card. */
 const AIRPORT_LABEL = 'detail-airport-label';
+/** A place label's text, as the place layers draw it. */
+const PLACE_NAME = ['coalesce', ['get', 'name:en'], ['get', 'name']];
 
 /** Labels: place names from the switch on, then runway ends and gate numbers close in. Drawn on top. */
 function detailLabels(t) {
@@ -136,11 +138,25 @@ function detailLabels(t) {
 const FLY_MS = 1100;
 const NOTHING = ['==', ['get', 'code'], '\u0000']; // a filter no feature matches
 const HOVERED = ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]; // shown only for the hovered shape
+/** Borders from the tiles: heavier close in, where OpenStreetMap's roads are drawn too and would hide them. */
+const BORDER_WIDTH = ['interpolate', ['linear'], ['zoom'], 2, 0.75, 6, 1.4, 10, 2];
+const REGION_BORDER_WIDTH = ['interpolate', ['linear'], ['zoom'], 2, 0.6, 6, 1, 10, 1.5];
+/**
+ * Border colour: at world scale a gap in the land colour (--map-border); from the close-up map on, ink at
+ * `alpha`, so the line stands out over roads and shading in both themes (motorways are ink at 0.36).
+ */
+const borderColor = (t, alpha) => ['interpolate', ['linear'], ['zoom'], BASE_ZOOM - 0.5, t.border, BASE_ZOOM + 0.5, withAlpha(t.ink, alpha)];
+const COUNTRY_INK = 0.6;
+const REGION_INK = 0.4;
 /** The hover outline (Natural Earth shapes): full at world scale, a faint hint once OpenStreetMap's borders are in. */
 const HOVER_HINT = ['interpolate', ['linear'], ['zoom'], BASE_ZOOM, HOVERED, BASE_ZOOM + 2, ['*', 0.3, HOVERED]];
 const KIND_ORDER = ['AREAS', 'LINES', 'POINTS']; // drawn bottom to top, as on the flat map
-/** Close in, only these can be hovered or clicked: the ground there isn't "the country" any more. */
-const PICKABLE_CLOSE_IN = ['plane', 'feature', 'town', 'airport'];
+/**
+ * Close in, only these can be hovered or clicked: the ground there isn't "the country" any more. States stay
+ * pickable at every zoom while their layer is on (hitAt only finds them then); town and airport names are
+ * pickable only while it's off, so the two never compete.
+ */
+const PICKABLE_CLOSE_IN = ['plane', 'feature', 'town', 'airport', 'subdivision'];
 
 const absolute = (path) => new URL(path, window.location.href).href;
 
@@ -252,6 +268,25 @@ export function createGlobe({
   container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getRoute, getPlanes, getBase, getPadding, getHistory, getSelectedPast,
   markerScale, onHover, onLeave, onClick, onMove, onViewChange, airportCode,
 }) {
+  /**
+   * Whether the server has the country and region tiles (Overture: OpenStreetMap's borders and coastlines at
+   * every zoom, see DivisionTiles). Both carry the app's own codes, as the flat map's files do: a country's
+   * `code`, a region's `code` (ISO 3166-2) and `iso` (its country). Without them the globe falls back to the flat
+   * map's Natural Earth files, faded out under the close-up map.
+   */
+  let tiled = false;
+  const COUNTRIES = () => (tiled ? { source: 'divisions', 'source-layer': 'countries' } : { source: 'countries' });
+  const REGIONS = () => (tiled ? { source: 'divisions', 'source-layer': 'regions' } : { source: 'subdivisions' });
+  /** The country a shading value is matched by: the tiles' app code, or Natural Earth's ISO code. */
+  const ISO = () => (tiled ? ['get', 'code'] : ['get', 'iso']);
+  const REGION_CODE = () => ['get', 'code'];
+  /** With tiles the shapes are exact at every zoom, so outlines and fills keep their strength close in. */
+  const fadeOut = (expression) => (tiled ? 1 : expression);
+  const hint = (strength) => (tiled ? strength : HINT(strength));
+  const hoverHint = () => (tiled ? HOVERED : HOVER_HINT);
+  /** Feature-state targets for hover outlines, in whichever source the shapes come from. */
+  const countryState = (id) => (tiled ? { source: 'divisions', sourceLayer: 'countries', id } : { source: 'countries', id });
+  const regionState = (id) => (tiled ? { source: 'divisions', sourceLayer: 'regions', id } : { source: 'subdivisions', id });
   let maplibregl = null;
   let map = null;
   let ready = null; // resolves once the map and its base layers exist
@@ -268,8 +303,8 @@ export function createGlobe({
   let timezonesAdded = false;
   let historyShown = null; // the past year's borders currently drawn (null: today's)
   const applied = new Map(); // layer id + what -> last value set, so unchanged filters are never re-sent
-  let pinMarker = null;
   let pinKey = '';
+  const placeFilters = {}; // the place-name layers' own filters, before the picked place's name is taken out
   let paddingKey = '';
   let themeKey = '';
   let shadingKey = null;
@@ -279,8 +314,10 @@ export function createGlobe({
 
   function create() {
     if (!ready) {
-      ready = loadLibrary().then((lib) => new Promise((resolve) => {
+      const tilesThere = fetch(absolute('/tiles/divisions.json'), { method: 'HEAD' }).then((r) => r.ok, () => false);
+      ready = Promise.all([loadLibrary(), tilesThere]).then(([lib, ok]) => new Promise((resolve) => {
         maplibregl = lib;
+        tiled = ok;
         const t = getTheme();
         map = new maplibregl.Map({
           container,
@@ -305,10 +342,12 @@ export function createGlobe({
           resolve(map);
           render();
         });
-        fetch(absolute('/data/countries-50m.json'))
-          .then((response) => response.json())
-          .then((countries) => whenLoaded(() => map.getSource('borders').setData(borderLines(countries))))
-          .catch((err) => console.warn('Globe borders failed to load', err));
+        if (!tiled) {
+          fetch(absolute('/data/countries-50m.json'))
+            .then((response) => response.json())
+            .then((countries) => whenLoaded(() => map.getSource('borders').setData(borderLines(countries))))
+            .catch((err) => console.warn('Globe borders failed to load', err));
+        }
       }));
     }
     return ready;
@@ -328,7 +367,10 @@ export function createGlobe({
         // tolerance 0: simplifying Antarctica (its outline runs round the South Pole along 89.999°S) made the
         // shape cross itself in the polar tiles, and wedges of the continent went missing. Unsimplified is ~2.5x
         // the triangles (~130k for the whole globe) and ~85 ms more to cut into tiles: nothing for a GPU.
-        countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0, promoteId: 'code' },
+        ...(tiled
+          // countries and regions from this server's tiles (DivisionTiles); hover outlines by feature state on `id`
+          ? { divisions: { type: 'vector', url: absolute('/tiles/divisions.json'), promoteId: { countries: 'id', regions: 'id' } } }
+          : { countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0, promoteId: 'code' } }),
         borders: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
         history: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
         // the past year's states as shapes, to hover, click and outline them (promoteId: hover by feature state)
@@ -338,25 +380,35 @@ export function createGlobe({
         route: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
         // planes near the open airport (Flights tool, live map extras)
         planes: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
+        // the picked place's name (syncPin)
+        pin: { type: 'geojson', data: { type: 'FeatureCollection', features: [] } },
       },
       layers: [
         { id: 'ocean', type: 'background', paint: { 'background-color': oceanColor(t) } },
         { id: 'graticule', type: 'line', source: 'graticule', paint: { 'line-color': t.graticule, 'line-width': 1 } },
-        { id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-color': t.land, 'fill-opacity': WORLD_FADE } },
-        ...detailLayers(t),
-        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75, 'line-opacity': WORLD_FADE } },
+        { id: 'country-fill', type: 'fill', ...COUNTRIES(), paint: { 'fill-color': t.land, 'fill-opacity': fadeOut(WORLD_FADE) } },
+        // with the tiles, OpenStreetMap's own border lines aren't drawn: the tiles' lines are the same borders
+        ...detailLayers(t).filter((l) => !(tiled && l.id.startsWith('detail-border-'))),
+        ...(tiled
+          ? [
+            { id: 'country-border', type: 'line', source: 'divisions', 'source-layer': 'country_lines', filter: ['!', ['has', 'disputed']],
+              layout: { 'line-join': 'round' }, paint: { 'line-color': borderColor(t, COUNTRY_INK), 'line-width': BORDER_WIDTH } },
+            { id: 'country-border-disputed', type: 'line', source: 'divisions', 'source-layer': 'country_lines', filter: ['has', 'disputed'],
+              paint: { 'line-color': borderColor(t, COUNTRY_INK), 'line-width': BORDER_WIDTH, 'line-dasharray': [3, 2] } },
+          ]
+          : [{ id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75, 'line-opacity': WORLD_FADE } }]),
         // with the timeline in the past, that year's borders replace today's lines
         { id: 'history-border', type: 'line', source: 'history', layout: { visibility: 'none' }, paint: { 'line-color': t.border, 'line-width': 0.9 } },
         // time-zone layers go in here when first switched on (see ensureTimezones)
         { id: 'timezones-anchor', type: 'background', layout: { visibility: 'none' } },
         // subdivision layers go in here when they're first needed (see ensureSubdivisions)
         { id: 'subdivisions-anchor', type: 'background', layout: { visibility: 'none' } },
-        { id: 'country-hover', type: 'line', source: 'countries', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT } },
+        { id: 'country-hover', type: 'line', ...COUNTRIES(), paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': hoverHint() } },
         // the selected country's outline in the hover style, while a place inside it is picked
-        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HINT(1) } },
+        { id: 'country-context', type: 'line', ...COUNTRIES(), filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': hint(1) } },
         // a surface-coloured halo under the outline keeps it visible on both light and dark fills
-        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5, 'line-opacity': HINT(1) } },
-        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5, 'line-opacity': HINT(1) } },
+        { id: 'country-selected-halo', type: 'line', ...COUNTRIES(), filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5, 'line-opacity': hint(1) } },
+        { id: 'country-selected', type: 'line', ...COUNTRIES(), filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5, 'line-opacity': hint(1) } },
         { id: 'history-fill', type: 'fill', source: 'history-areas', layout: { visibility: 'none' }, paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } },
         { id: 'history-hover', type: 'line', source: 'history-areas', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT } },
         { id: 'history-selected-halo', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
@@ -369,6 +421,11 @@ export function createGlobe({
         { id: 'route-flown', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], true], paint: { 'line-color': t.travel, 'line-width': 2.5 } },
         { id: 'route-ahead', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], false], paint: { 'line-color': t.travel, 'line-width': 2.5, 'line-dasharray': [2, 2] } },
         ...detailLabels(t),
+        // the picked place's name: the cities' style, at every zoom, and placed before the map's own labels
+        { id: 'pin-label', type: 'symbol', source: 'pin',
+          layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-max-width': 8, 'text-allow-overlap': true,
+            'text-size': ['interpolate', ['linear'], ['zoom'], 3, 12, 12, 16] },
+          paint: { 'text-color': t.ink, 'text-halo-color': t.surface, 'text-halo-width': 1.5 } },
         { id: 'planes', type: 'symbol', source: 'planes',
           layout: { 'icon-image': ['case', ['get', 'onGround'], 'plane-ground', 'plane'], 'icon-rotate': ['coalesce', ['get', 'track'], 0],
             'icon-rotation-alignment': 'map', 'icon-allow-overlap': true, 'icon-size': 0.5 } },
@@ -382,20 +439,25 @@ export function createGlobe({
     }
     subdivisionsAdded = true;
     const t = getTheme();
-    map.addSource('subdivisions', { type: 'geojson', data: absolute('/data/subdivisions.json'), tolerance: 0.3, promoteId: 'code' });
+    if (!tiled) {
+      map.addSource('subdivisions', { type: 'geojson', data: absolute('/data/subdivisions.json'), tolerance: 0.3, promoteId: 'code' });
+    }
     const before = 'subdivisions-anchor';
     // an invisible fill so states can be hovered and clicked anywhere inside, not just on their outline
-    map.addLayer({ id: 'subdivision-fill', type: 'fill', source: 'subdivisions', paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
+    map.addLayer({ id: 'subdivision-fill', type: 'fill', ...REGIONS(), paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
     map.addLayer({
-      id: 'subdivision-line', type: 'line', source: 'subdivisions',
-      paint: { 'line-color': t.border, 'line-width': 0.6, 'line-dasharray': [5, 5], 'line-opacity': WORLD_FADE },
+      id: 'subdivision-line', type: 'line', ...(tiled ? { source: 'divisions', 'source-layer': 'region_lines' } : REGIONS()),
+      paint: {
+        'line-color': tiled ? borderColor(t, REGION_INK) : t.border, 'line-width': tiled ? REGION_BORDER_WIDTH : 0.6,
+        'line-dasharray': tiled ? [4, 3] : [5, 5], 'line-opacity': fadeOut(WORLD_FADE),
+      },
     }, before);
     // a chosen state or region (several pieces for a group like Scotland): one translucent area
-    map.addLayer({ id: 'place-fill', type: 'fill', source: 'subdivisions', filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28), 'fill-opacity': HINT(1) } }, before);
-    map.addLayer({ id: 'place-line', type: 'line', source: 'subdivisions', filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6, 'line-opacity': HINT(1) } }, before);
+    map.addLayer({ id: 'place-fill', type: 'fill', ...REGIONS(), filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28), 'fill-opacity': hint(1) } }, before);
+    map.addLayer({ id: 'place-line', type: 'line', ...REGIONS(), filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6, 'line-opacity': hint(1) } }, before);
     map.addLayer({
-      id: 'subdivision-hover', type: 'line', source: 'subdivisions',
-      paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVER_HINT },
+      id: 'subdivision-hover', type: 'line', ...REGIONS(),
+      paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': hoverHint() },
     }, 'country-selected-halo');
   }
 
@@ -481,6 +543,7 @@ export function createGlobe({
       hoveredPast = null;
     }
     setVisibility('country-border', base.borders && !history);
+    setVisibility('country-border-disputed', base.borders && !history);
     setVisibility('history-border', base.borders && Boolean(history));
     setVisibility('history-fill', Boolean(history));
     const pastKey = history ? getSelectedPast?.() : null;
@@ -500,7 +563,7 @@ export function createGlobe({
     if (subdivisionsAdded) {
       setVisibility('subdivision-fill', base.subdivisions);
       setVisibility('subdivision-line', base.subdivisions);
-      const chosen = places.length ? ['in', ['get', 'code'], ['literal', places]] : NOTHING;
+      const chosen = places.length ? ['in', REGION_CODE(), ['literal', places]] : NOTHING;
       setFilter('place-fill', chosen);
       setFilter('place-line', chosen);
     }
@@ -640,16 +703,17 @@ export function createGlobe({
       return;
     }
     shadingKey = key;
-    const pairs = [];
+    const colors = new Map();
     if (shading) {
       for (const [iso, props] of shading.values) {
         if (iso && typeof props.value === 'number') {
-          pairs.push(String(iso), rampColor(props.value, shading.legend, t.ramp));
+          colors.set(String(iso), rampColor(props.value, shading.legend, t.ramp));
         }
       }
     }
-    map.setPaintProperty('country-fill', 'fill-color', pairs.length ? ['match', ['get', 'iso'], ...pairs, t.land] : t.land);
-    map.setPaintProperty('country-fill', 'fill-opacity', pairs.length ? WORLD_FADE_SHADED : WORLD_FADE);
+    const pairs = [...colors].flat();
+    map.setPaintProperty('country-fill', 'fill-color', pairs.length ? ['match', ISO(), ...pairs, t.land] : t.land);
+    map.setPaintProperty('country-fill', 'fill-opacity', pairs.length ? WORLD_FADE_SHADED : fadeOut(WORLD_FADE));
   }
 
   function syncPadding(animate) {
@@ -667,6 +731,11 @@ export function createGlobe({
     }
   }
 
+  /**
+   * The picked place's name, drawn as one of the map's own place names (no extra pin: the user's call,
+   * 2026-12-01) and kept at every zoom while it's picked. The map's label of the same name is hidden meanwhile,
+   * so the name never appears twice.
+   */
   function syncPin() {
     const pin = getPin();
     const key = pin ? `${pin.lonLat}|${pin.label}` : '';
@@ -674,16 +743,15 @@ export function createGlobe({
       return;
     }
     pinKey = key;
-    pinMarker?.remove();
-    pinMarker = null;
-    if (pin) {
-      const element = document.createElement('div');
-      element.className = 'globe-pin';
-      const dot = document.createElement('i');
-      const label = document.createElement('span');
-      label.textContent = pin.label;
-      element.append(dot, label);
-      pinMarker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(pin.lonLat).addTo(map);
+    map.getSource('pin').setData({
+      type: 'FeatureCollection',
+      features: pin ? [{ type: 'Feature', properties: { label: pin.label }, geometry: { type: 'Point', coordinates: pin.lonLat } }] : [],
+    });
+    for (const id of PLACE_LABELS) {
+      if (map.getLayer(id)) {
+        placeFilters[id] = placeFilters[id] || map.getFilter(id);
+        setFilter(id, pin ? ['all', placeFilters[id], ['!=', PLACE_NAME, pin.label]] : placeFilters[id]);
+      }
     }
   }
 
@@ -803,7 +871,8 @@ export function createGlobe({
     const paint = (id, property, value) => map.getLayer(id) && map.setPaintProperty(id, property, value);
     paint('ocean', 'background-color', oceanColor(t));
     paint('graticule', 'line-color', t.graticule);
-    paint('country-border', 'line-color', t.border);
+    paint('country-border', 'line-color', tiled ? borderColor(t, COUNTRY_INK) : t.border);
+    paint('country-border-disputed', 'line-color', borderColor(t, COUNTRY_INK));
     paint('history-border', 'line-color', t.border);
     paint('history-hover', 'line-color', t.select);
     paint('history-selected-halo', 'line-color', t.surface);
@@ -814,7 +883,7 @@ export function createGlobe({
     paint('country-context', 'line-color', t.select);
     paint('country-selected-halo', 'line-color', t.surface);
     paint('country-selected', 'line-color', t.select);
-    paint('subdivision-line', 'line-color', t.border);
+    paint('subdivision-line', 'line-color', tiled ? borderColor(t, REGION_INK) : t.border);
     paint('place-fill', 'fill-color', withAlpha(t.select, 0.28));
     paint('place-line', 'line-color', withAlpha(t.select, 0.5));
     paint('subdivision-hover', 'line-color', t.select);
@@ -827,6 +896,8 @@ export function createGlobe({
     if (map.hasImage('plane')) {
       ensurePlaneImages(t);
     }
+    paint('pin-label', 'text-color', t.ink);
+    paint('pin-label', 'text-halo-color', t.surface);
     paint('route-halo', 'line-color', t.surface);
     paint('route-flown', 'line-color', t.travel);
     paint('route-ahead', 'line-color', t.travel);
@@ -896,9 +967,16 @@ export function createGlobe({
       }
     }
     if (subdivisionsAdded && getBase().subdivisions) {
-      const found = map.queryRenderedFeatures(point, { layers: ['subdivision-fill'] });
-      if (found.length) {
-        return { type: 'subdivision', properties: found[0].properties, lonLat };
+      const found = map.queryRenderedFeatures(point, { layers: ['subdivision-fill'] })[0];
+      if (found) {
+        const p = found.properties;
+        if (!tiled) {
+          return { type: 'subdivision', properties: p, hoverId: p.code, lonLat };
+        }
+        // in the flat map's terms ("type" there is the tiles' "kind": state, province...)
+        const type = p.kind ? p.kind.charAt(0).toUpperCase() + p.kind.slice(1) : 'Region';
+        const properties = { code: p.code, name: p.name, type, iso: p.iso, wikidata: p.wikidata };
+        return { type: 'subdivision', properties, hoverId: found.id, lonLat };
       }
     }
     if (historyShown) {
@@ -908,13 +986,29 @@ export function createGlobe({
         return { type: 'past', properties: past[0].properties, lonLat };
       }
     }
-    const found = map.queryRenderedFeatures(point, { layers: ['country-fill'] });
-    if (found.length) {
-      return { type: 'country', properties: found[0].properties, lonLat };
+    const country = countryAt(point, lonLat);
+    if (country) {
+      return country;
     }
     // open sea, if the point is on the globe at all (not in the space around it)
     const back = map.project(lonLat);
     return Math.hypot(back.x - point.x, back.y - point.y) < 1 ? { type: 'sea', properties: {}, lonLat } : null;
+  }
+
+  /**
+   * The country under a screen point, as the app knows it ({ code, iso, name }); null where there's none, or
+   * where the tiles have land the app's list of countries doesn't (a disputed area it leaves out).
+   */
+  function countryAt(point, lonLat) {
+    const found = map.queryRenderedFeatures(point, { layers: ['country-fill'] })[0];
+    if (!found) {
+      return null;
+    }
+    const p = found.properties;
+    if (!tiled) {
+      return { type: 'country', properties: p, hoverId: p.code, lonLat };
+    }
+    return p.code ? { type: 'country', properties: { code: p.code, iso: p.code, name: p.name }, hoverId: found.id, lonLat } : null;
   }
 
   /**
@@ -942,7 +1036,7 @@ export function createGlobe({
         continue;
       }
       // the country it's in, from the shapes the globe draws (a town needs its country for the card)
-      const country = map.queryRenderedFeatures(map.project(f.geometry.coordinates), { layers: ['country-fill'] })[0];
+      const country = countryAt(map.project(f.geometry.coordinates), f.geometry.coordinates);
       return {
         type: 'town',
         properties: { name, localName: p.name, kind: p.class, code: country?.properties.code, iso: country?.properties.iso },
@@ -963,23 +1057,22 @@ export function createGlobe({
       }
       hoveredPast = past;
     }
-    const selected = getSelected();
-    const outlineCountry = country && country !== selected && !subdivision ? country : null;
+    const outlineCountry = country && !subdivision ? country : null;
     if (outlineCountry !== hoveredCountry) {
       if (hoveredCountry) {
-        map.setFeatureState({ source: 'countries', id: hoveredCountry }, { hover: false });
+        map.setFeatureState(countryState(hoveredCountry), { hover: false });
       }
       if (outlineCountry) {
-        map.setFeatureState({ source: 'countries', id: outlineCountry }, { hover: true });
+        map.setFeatureState(countryState(outlineCountry), { hover: true });
       }
       hoveredCountry = outlineCountry;
     }
     if (subdivision !== hoveredSubdivision && subdivisionsAdded) {
       if (hoveredSubdivision) {
-        map.setFeatureState({ source: 'subdivisions', id: hoveredSubdivision }, { hover: false });
+        map.setFeatureState(regionState(hoveredSubdivision), { hover: false });
       }
       if (subdivision) {
-        map.setFeatureState({ source: 'subdivisions', id: subdivision }, { hover: true });
+        map.setFeatureState(regionState(subdivision), { hover: true });
       }
       hoveredSubdivision = subdivision;
     }
@@ -996,8 +1089,9 @@ export function createGlobe({
       hit = null; // close in, the ground isn't the country: no outline or tooltip (clicks ignore it too)
     }
     map.getCanvas().style.cursor = hit && hit.type !== 'sea' ? 'pointer' : '';
-    setHovered(hit?.type === 'country' ? hit.properties.code : null, hit?.type === 'subdivision' ? hit.properties.code : null,
-      hit?.type === 'past' ? hit.properties.key : null);
+    // the selected country already has its outline: no hover outline over it
+    const country = hit?.type === 'country' && hit.properties.code !== getSelected() ? hit.hoverId : null;
+    setHovered(country, hit?.type === 'subdivision' ? hit.hoverId : null, hit?.type === 'past' ? hit.properties.key : null);
     if (hit) {
       onHover(hit, event.originalEvent.clientX, event.originalEvent.clientY);
     }
@@ -1064,6 +1158,9 @@ export function createGlobe({
 
   return {
     render,
+
+    /** Whether countries and regions come from the server's Overture tiles (for the credits line). */
+    usesDivisionTiles: () => tiled,
 
     /** Shows or hides the globe; the first time, loads MapLibre and builds the map. */
     async setVisible(value) {

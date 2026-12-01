@@ -178,8 +178,20 @@ function ordered(sections, activeLayers) {
   return [...sections].sort((a, b) => rank(a) - rank(b));
 }
 
-export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport }) {
+export function createCountryPanel(root, {
+  onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport, onSources = () => {},
+}) {
   let shownCode = null;
+  /**
+   * The sources of the card being drawn. They're listed in the credits box by the title (main.js), not on the
+   * card itself (the user's call, 2026-12-01); notes about timing ("reported 10 min ago") stay on the card.
+   */
+  let cited = [];
+  const cite = (...sources) => sources.filter(Boolean).forEach((s) => cited.includes(s) || cited.push(s));
+  const begin = () => {
+    cited = [];
+  };
+  const done = () => onSources([...cited]);
 
   /**
    * A section's rows for table(): a row whose id is one of its layer's choices (a currency code in
@@ -273,8 +285,10 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
     return wrap;
   }
 
+  /** Shows the panel for a new card: every card starts its list of sources afresh. */
   function open() {
     root.hidden = false;
+    begin();
   }
 
   return {
@@ -291,6 +305,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       shownCode = info.code;
       root.style.opacity = '1';
       root.replaceChildren(head(info), el('p', 'country-note', 'Loading…'));
+      done();
     },
 
     /**
@@ -311,6 +326,12 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       root.style.opacity = '1';
       const presentFlags = atLabel ? null : flags;
       const countryName = info.name || detail?.name || info.code;
+      if (presentFlags?.country || presentFlags?.chain?.some((level) => level.id)) {
+        cite('Flags: Wikimedia Commons, via Wikidata');
+      }
+      if (timeZone || placeTimeZone) {
+        cite('Time zones: Natural Earth (public domain)');
+      }
       // the time at the picked place, or in the country when it has one zone
       const clockZone = placeTimeZone?.clock ? placeTimeZone : timeZone?.clock ? timeZone : null;
       const clock = clockZone && !atLabel ? headerClock(clockZone, placeTimeZone?.clock ? place.name : countryName) : null;
@@ -353,7 +374,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       if (detail?.leaders?.length) {
         const section = el('section', 'country-section');
         section.append(el('h3', null, 'Leaders'), table(detail.leaders.map((l) => [roleText(l.roles), l.name])));
-        section.append(el('p', 'source', 'Source: Wikidata'));
+        cite('Leaders: Wikidata (CC0)');
         parts.push(section);
       }
       for (const s of ordered(detail?.sections || [], activeLayers)) {
@@ -370,13 +391,12 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
           widen.addEventListener('click', onPickCountry);
           section.append(widen);
         }
-        if (s.source) {
-          section.append(el('p', 'source', `Source: ${s.source}`));
-        }
+        cite(s.source && `${s.title}: ${s.source}`);
         parts.push(section);
       }
       root.replaceChildren(...parts);
       root.scrollTop = 0;
+      done();
     },
 
     /**
@@ -459,7 +479,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       else {
         happened.append(el('p', 'country-note', `No notable wars, revolutions, coups, annexations, independence or new constitutions recorded for ${past.year}.`));
       }
-      happened.append(el('p', 'source', 'Source: Wikidata (events with articles in 10 or more Wikipedias)'));
+      cite('Notable events: Wikidata (CC0), events with articles in 10 or more Wikipedias');
       parts.push(happened);
 
       if (area.length) {
@@ -483,15 +503,14 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
           const section = el('section', 'country-section');
           sectionHead(section, `${s.title} (today's ${today.info.name})`, activeLayers.includes(s.layerId));
           section.append(table(rowsOf(s)));
-          if (s.source) {
-            section.append(el('p', 'source', `Source: ${s.source}`));
-          }
+          cite(s.source && `${s.title}: ${s.source}`);
           parts.push(section);
         }
       }
-      parts.push(el('p', 'source', 'Borders: CShapes 2.0 (ETH Zürich, CC BY-NC-SA 4.0). Introduction: Wikipedia (CC BY-SA).'));
+      cite('Borders of the year: CShapes 2.0 (ETH Zürich, CC BY-NC-SA 4.0)', 'Introduction: Wikipedia (CC BY-SA)');
       root.replaceChildren(...parts);
       root.scrollTop = 0;
+      done();
     },
 
     /**
@@ -569,7 +588,10 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
         else {
           section.append(el('p', 'country-note', 'No delays, ground stops or closures reported.'));
         }
-        section.append(el('p', 'source', `Source: FAA National Airspace System status${card.status.updated ? ` · updated ${card.status.updated}` : ''}`));
+        if (card.status.updated) {
+          section.append(el('p', 'source', `Updated ${card.status.updated}`));
+        }
+        cite('US delays: FAA National Airspace System status');
         parts.push(section);
       }
 
@@ -591,7 +613,8 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
         raw.append(el('summary', null, w.forecast ? 'Report and forecast as issued (METAR, TAF)' : 'Report as issued (METAR)'));
         raw.append(el('pre', null, [w.raw, w.forecast].filter(Boolean).join('\n\n')));
         weather.append(raw);
-        weather.append(el('p', 'source', `Reported ${reportedAt(w.observed)} · Source: NOAA Aviation Weather Center`));
+        weather.append(el('p', 'source', `Reported ${reportedAt(w.observed)}`));
+        cite('Weather: NOAA Aviation Weather Center');
       }
       else {
         weather.append(el('p', 'country-note', 'No current weather report from this airport.'));
@@ -600,8 +623,8 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
 
       // filled in (and kept current every 30 s) by setAirportTraffic
       const traffic = el('section', 'country-section on');
-      traffic.append(el('h3', null, 'Traffic nearby'), el('p', 'country-note airport-traffic', 'Listening for planes nearby…'),
-        el('p', 'source', 'Source: adsb.lol volunteer ADS-B receivers (ODbL)'));
+      traffic.append(el('h3', null, 'Traffic nearby'), el('p', 'country-note airport-traffic', 'Listening for planes nearby…'));
+      cite('Traffic: adsb.lol volunteer ADS-B receivers (ODbL)');
       parts.push(traffic);
 
       if (a.runways?.length) {
@@ -610,9 +633,11 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
         section.append(table(a.runways.map((r) => [r.ends, [r.lengthFt ? feetAndMetres(r.lengthFt) : null, r.surface].filter(Boolean).join(' · ')])));
         parts.push(section);
       }
-      parts.push(el('p', 'source', 'Airport: OurAirports (public domain). Times are standard time; daylight saving isn’t applied.'));
+      parts.push(el('p', 'source', 'Times are standard time; daylight saving isn’t applied.'));
+      cite('Airport: OurAirports (public domain)');
       root.replaceChildren(...parts);
       root.scrollTop = 0;
+      done();
     },
 
     /**
@@ -700,7 +725,7 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
             : null],
         ].filter(([, v]) => v);
         live.append(table(rows));
-        live.append(el('p', 'source', `Position heard ${Math.round(p.seenSeconds)} s ago · updates every ${refreshSeconds} s · Source: adsb.lol (ODbL)`));
+        live.append(el('p', 'source', `Position heard ${Math.round(p.seenSeconds)} s ago · updates every ${refreshSeconds} s`));
       }
       else if (p?.onGround) {
         live.append(el('h3', null, 'On the ground'));
@@ -721,7 +746,6 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
           ['Registration', craft?.registration || p?.registration],
           ['Operator', craft?.owner ? `${craft.owner}${craft.ownerCountry ? ` (${craft.ownerCountry})` : ''}` : null],
         ].filter(([, v]) => v)));
-        section.append(el('p', 'source', 'Source: adsbdb'));
         parts.push(section);
       }
 
@@ -729,8 +753,11 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       missing.textContent = 'Not in free data: scheduled and actual times, gates, terminals, baggage belts and the inbound plane. '
         + 'The route is the one usually flown under this number (community data), so a one-off change may not show.';
       parts.push(missing);
-      parts.push(el('p', 'source', 'Routes and aircraft: adsbdb. Live positions: adsb.lol (ODbL). Weather: NOAA. US delays: FAA. Local times are standard time.'));
+      parts.push(el('p', 'source', 'Local times are standard time.'));
+      cite('Routes and aircraft: adsbdb', 'Live positions: adsb.lol (ODbL)', 'Weather: NOAA Aviation Weather Center',
+        'US delays: FAA National Airspace System status');
       root.replaceChildren(...parts);
+      done();
     },
 
     /** Updates the airport card's "Traffic nearby" line in place, without redrawing (or scrolling) the card. */
@@ -746,10 +773,12 @@ export function createCountryPanel(root, { onClose, onPickCountry, onPickPlace, 
       shownCode = info.code;
       root.style.opacity = '1';
       root.replaceChildren(head(info), el('p', 'country-note', `Couldn't load details: ${message}`));
+      done();
     },
 
     close() {
       root.hidden = true;
+      onSources([]);
       shownCode = null;
     },
   };
