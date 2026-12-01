@@ -25,7 +25,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
-import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
@@ -102,6 +102,13 @@ class ApiTest {
 	}
 
 	// ---------------------------------------------------------------- admin tools are absent
+
+	@Test
+	void flagsAreOnlyServedForWikidataIdsAndNeverFetchedInTests() throws Exception {
+		// France is on the flag list, but tests run with flags.offline=true, so nothing is fetched
+		mvc.perform(get("/api/flags/Q142")).andExpect(status().isNotFound());
+		mvc.perform(get("/api/flags/not-an-id")).andExpect(status().isNotFound());
+	}
 
 	@Test
 	void adminToolsDoNotExistInThePublicApp() throws Exception {
@@ -183,13 +190,15 @@ class ApiTest {
 
 	@Test
 	void countryDetailInThePastKeepsOnlyHistoricalData() throws Exception {
-		// 1980: no leaders, languages or news (present-day / last-12-months layers), but currency history
+		// 1980: no leaders, languages or news (present-day / last-12-months layers), but currency and population
+		// history, and that year's eruptions (Piton de la Fournaise, on France's Réunion)
 		mvc.perform(get("/api/countries/FR").param("at", "1980"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.leaders").value(empty()))
-				.andExpect(jsonPath("$.sections[*].layerId").value(contains("currency-areas")))
-				.andExpect(jsonPath("$.sections[0].title").value("Currencies in 1980"))
-				.andExpect(jsonPath("$.sections[0].rows[0].label").value("French Franc (FRF)"));
+				.andExpect(jsonPath("$.sections[*].layerId").value(containsInAnyOrder("currency-areas", "population", "volcanoes")))
+				.andExpect(jsonPath("$.sections[?(@.layerId == 'currency-areas')].title").value(hasItem("Currencies in 1980")))
+				.andExpect(jsonPath("$.sections[?(@.layerId == 'currency-areas')].rows[0].label").value(hasItem("French Franc (FRF)")))
+				.andExpect(jsonPath("$.sections[?(@.layerId == 'population')].rows[0].label").value(hasItem("In 1980")));
 	}
 
 	@Test

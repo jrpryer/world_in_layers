@@ -17,15 +17,15 @@
     }
   })();
 </script>
-<!-- Libraries are served from Maven WebJars (see pom.xml), so no CDN or Node build is involved. -->
+<!-- Libraries are served from Maven WebJars (see pom.xml), so no CDN or Node build is involved.
+     MapLibre GL JS, for the 3D globe, is loaded by js/globe.js the first time the globe is opened. -->
 <script src="/webjars/proj4/dist/proj4.js"></script>
 <script src="/webjars/ol/dist/ol.js"></script>
-<script src="/webjars/d3/dist/d3.min.js"></script>
 <script type="module" src="/js/main.js"></script>
 </head>
 <body>
   <div id="map" class="map" tabindex="0" aria-label="World map in the Equal Earth projection. Use the search box to choose a country."></div>
-  <canvas id="globe" class="globe" aria-label="3D globe. Drag to turn it, scroll to zoom, or use the search box to choose a place." hidden></canvas>
+  <div id="globe" class="globe" aria-label="3D globe. Drag to turn it, scroll to zoom, or use the search box to choose a place." hidden></div>
 
   <div class="view-controls card" role="group" aria-label="Map view">
     <div class="view-switch" role="group" aria-label="Map type">

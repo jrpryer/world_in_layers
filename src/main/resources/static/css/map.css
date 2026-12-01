@@ -124,9 +124,19 @@ h1, h2, h3 { margin: 0; }
 /* ---------------------------------------------------------------- map */
 
 .map { position: fixed; inset: 0; background: var(--page); }
-.globe { position: fixed; inset: 0; width: 100vw; height: 100vh; background: var(--page); cursor: grab; touch-action: none; }
+.globe { position: fixed; inset: 0; width: 100vw; height: 100vh; background: var(--page); }
 .globe[hidden] { display: none; }
-.globe:active { cursor: grabbing; }
+/* the search pin on the globe: a dot with its name above, like the flat map's */
+.globe-pin { position: relative; width: 0; height: 0; pointer-events: none; }
+.globe-pin i {
+  position: absolute; left: -7px; top: -7px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--map-select); border: 2px solid var(--surface);
+}
+.globe-pin span {
+  position: absolute; left: 0; bottom: 10px; transform: translateX(-50%); white-space: nowrap;
+  font: 600 13px system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink);
+  text-shadow: 0 0 3px var(--surface), 0 0 3px var(--surface), 0 0 3px var(--surface), 0 0 3px var(--surface);
+}
 
 /* 2D / 3D switch and zoom buttons, bottom-right above the timeline (they work in both modes) */
 .view-controls { right: 16px; bottom: 112px; padding: 4px; display: flex; flex-direction: column; gap: 4px; }
@@ -283,6 +293,8 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .legend-sizes { display: flex; align-items: flex-end; gap: 14px; }
 .legend-sizes figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: var(--muted); }
 .legend-sizes i { display: block; border-radius: 50%; border: 1.5px solid var(--surface); }
+.legend-sizes i.marker-square { border-radius: 0; }
+.legend-sizes i.marker-triangle { border: 0; border-radius: 0; clip-path: polygon(50% 0, 100% 90%, 0 90%); }
 .legend-line i { display: block; height: 0; border-top-style: solid; width: 28px; }
 
 /* ---------------------------------------------------------------- country panel */
@@ -295,6 +307,33 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-panel[hidden] { display: none; }
 .country-head { display: flex; align-items: flex-start; gap: 10px; }
 .country-head h2 { font-size: 20px; line-height: 1.2; flex: 1; }
+/* flags keep their own proportions (Nepal's isn't a rectangle); a hairline separates white flags from the card */
+.flag { display: block; height: 18px; width: auto; max-width: 40px; object-fit: contain; border-radius: 2px; box-shadow: 0 0 0 1px var(--hairline); flex: none; }
+.flag-country { height: 24px; max-width: 54px; margin-top: 1px; }
+.flag-none { width: 27px; box-shadow: none; }
+.place-chain { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; font-size: 13px; color: var(--ink-2); }
+.place-chain li { display: flex; align-items: center; gap: 8px; }
+.place-chain li.picked { color: var(--ink); }
+/* a flag, region or capital that selects something: looks like text, shows it's clickable on hover */
+.pick {
+  display: inline-flex; align-items: center; gap: 8px; padding: 2px 4px; margin: -2px -4px;
+  border: 0; border-radius: 6px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.pick:hover { background: var(--control-hover); }
+.pick:hover strong { text-decoration: underline; text-underline-offset: 2px; }
+.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.country-head .pick { margin: 0; padding: 2px; }
+.country-capital { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; margin: 10px 0 0; font-size: 13px; color: var(--ink-2); }
+.capital-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.news-widen { margin-top: 8px; }
+/* "hold 2 to show": the number key that shows a layer while held */
+.key-hint {
+  flex: none; min-width: 16px; padding: 0 4px; border: 1px solid var(--hairline); border-bottom-width: 2px; border-radius: 4px;
+  font: 600 10px/14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; text-align: center; color: var(--muted); cursor: help;
+}
+@media (hover: none) {
+  .key-hint { display: none; } /* no keyboard on most touch screens */
+}
 .country-meta { margin: 6px 0 0; color: var(--ink-2); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .country-section { margin-top: 16px; }
 .country-section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
@@ -314,6 +353,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 }
 .tooltip[hidden] { display: none; }
 .tooltip strong { display: block; color: var(--ink); font-size: 13px; }
+.tooltip > span { display: block; } /* each extra line (time zone, the year's country) on its own row */
 .tooltip .key { display: inline-block; width: 10px; height: 2px; vertical-align: middle; margin-right: 6px; }
 
 .popup { position: relative; width: 260px; padding: 10px 12px; z-index: 20; }
@@ -354,4 +394,23 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   .view-controls .icon-button { display: none; } /* pinch to zoom on phones */
   .timeline-foot { flex-direction: column; gap: 0; }
   .attribution { text-align: left; }
+}
+
+/* a state of the past: a short introduction from Wikipedia */
+.past-blurb { margin: 10px 0 0; font-size: 13px; line-height: 1.5; color: var(--ink-2); }
+
+/* a card section whose layer is switched on: lightly tinted, with a thin accent edge and a tag */
+.country-section.on, .country-tz.on {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent);
+  border-radius: 6px;
+  padding: 6px 10px 8px;
+  margin-left: -10px;
+  margin-right: -10px;
+}
+.country-tz.on { padding: 6px 10px; }
+.on-map {
+  margin-left: 8px; padding: 1px 6px; border-radius: 999px; vertical-align: 1px;
+  background: color-mix(in srgb, var(--accent) 22%, transparent); color: var(--ink);
+  font-size: 10px; font-weight: 600; letter-spacing: 0; text-transform: none;
 }

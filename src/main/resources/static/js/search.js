@@ -6,14 +6,9 @@
  * Ranking: how well the name matches (exact, starts with, a word starts with, contains), then what it is
  * (countries, then capitals and regions, big cities, states, other cities by population, then physical features).
  */
-import { getJson } from './api.js';
+import { fold, loadPlaces } from './places.js';
 
 const MAX_RESULTS = 8;
-
-/** Lower-case, accents removed: "Île-de-France" and "ile de france" compare equal. */
-export function fold(text) {
-  return text.normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[-‐']/g, ' ').replace(/\s+/g, ' ').trim();
-}
 
 function matchQuality(name, query) {
   if (name === query) {
@@ -30,24 +25,11 @@ function matchQuality(name, query) {
 
 export function createSearch({ input, list, onPick }) {
   let places = null;
-  let loading = null;
   let results = [];
   let active = -1;
 
-  function load() {
-    if (!loading) {
-      loading = getJson('/data/places.json').then((data) => {
-        places = data.places.map(([name, kind, parent, code, iso, lon, lat, bbox, rank, population]) => ({
-          name, kind, parent, code, iso, lon, lat, bbox, rank, population, folded: fold(name),
-          // capitals and big cities usually beat a same-named state or department ("Paris", "Mexico City")
-          order: kind === 'capital city' ? 1 : kind === 'city' && population >= 1e6 ? 1.9 : rank,
-        }));
-      }).catch((err) => {
-        loading = null;
-        throw err;
-      });
-    }
-    return loading;
+  async function load() {
+    places = (await loadPlaces()).all;
   }
 
   function search(text) {

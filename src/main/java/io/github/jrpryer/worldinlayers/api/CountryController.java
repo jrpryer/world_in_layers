@@ -54,12 +54,26 @@ class CountryController {
 		this.visibility = visibility;
 	}
 
+	/** Up to this many spellings of a picked place, each up to this long, narrow the panel (e.g. its news). */
+	private static final int MAX_PLACE_NAMES = 4;
+	private static final int MAX_PLACE_LENGTH = 80;
+
 	/**
 	 * @param params layer options namespaced by layer id, e.g. {@code languages.language=es}
+	 * @param place  the place inside the country the visitor picked (a state, region or city), possibly with
+	 *               other spellings ({@code place=Île-de-France&place=Ile-de-France}); sections such as the news
+	 *               narrow to it
 	 */
 	@GetMapping("/{iso}")
 	CountryDetail country(@PathVariable String iso, @RequestParam(required = false) String at,
+			@RequestParam(name = "place", required = false) List<String> place,
 			@RequestParam Map<String, String> params) {
+		List<String> focus = place == null ? List.of() : place.stream()
+				.map(String::strip)
+				.filter(p -> !p.isEmpty() && p.length() <= MAX_PLACE_LENGTH)
+				.distinct()
+				.limit(MAX_PLACE_NAMES)
+				.toList();
 		String code = iso.strip().toUpperCase(Locale.ROOT);
 		if (!code.matches("[A-Z]{2}")) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Country code must be two letters, got: " + iso);
@@ -89,7 +103,8 @@ class CountryController {
 			DataLayer layer = registry.find(descriptor.id()).orElseThrow();
 			try {
 				LayerQuery query = LayerQuery.resolve(descriptor, at, key -> params.get(descriptor.id() + "." + key), now)
-						.withHidden(visibility.hiddenIn(descriptor.id()));
+						.withHidden(visibility.hiddenIn(descriptor.id()))
+						.withFocus(focus);
 				Optional<CountrySection> section = layer.countrySection(code, query).map(visibility::filter);
 				section.ifPresent(sections::add);
 			}

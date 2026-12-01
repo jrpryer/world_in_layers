@@ -96,12 +96,26 @@ public class StoryRepository {
 	 * titles rebuilt from web addresses (GDELT), because they read better.
 	 */
 	public List<StoryRow> recentForCountry(String iso, Instant from, Instant to, int limit) {
-		return jdbc.sql("""
+		return recentForCountry(iso, from, to, limit, List.of());
+	}
+
+	/**
+	 * The country's recent stories that mention a place inside it (any of {@code names}, as whole words, in
+	 * the headline or summary, ignoring case). With no names, all of the country's recent stories.
+	 */
+	public List<StoryRow> recentForCountry(String iso, Instant from, Instant to, int limit, List<String> names) {
+		String mentions = names.isEmpty() ? "" : "AND (title ~* :pattern OR coalesce(summary, '') ~* :pattern)";
+		var sql = jdbc.sql("""
 				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin FROM story
 				WHERE home_country = :iso AND NOT hidden AND published_at >= :from AND published_at < :to
+				%s
 				ORDER BY title_from_url, published_at DESC
 				LIMIT :limit
-				""")
+				""".formatted(mentions));
+		if (!names.isEmpty()) {
+			sql = sql.param("pattern", wholeWords(names));
+		}
+		return sql
 				.param("iso", iso)
 				.param("from", utc(from))
 				.param("to", utc(to))
@@ -217,6 +231,26 @@ public class StoryRepository {
 				""")
 				.param("hidden", hidden).param("note", note).param("id", id)
 				.update() == 1;
+	}
+
+	/**
+	 * A PostgreSQL regular expression matching any of the names as whole words: {@code \m(Paris|St\. Louis)\M}.
+	 * Characters with a meaning in regular expressions are escaped, so a name can't change the pattern.
+	 */
+	static String wholeWords(List<String> names) {
+		StringBuilder pattern = new StringBuilder("\\m(");
+		for (int i = 0; i < names.size(); i++) {
+			if (i > 0) {
+				pattern.append('|');
+			}
+			for (char c : names.get(i).toCharArray()) {
+				if ("\\.^$*+?()[]{}|".indexOf(c) >= 0) {
+					pattern.append('\\');
+				}
+				pattern.append(c);
+			}
+		}
+		return pattern.append(")\\M").toString();
 	}
 
 	private static OffsetDateTime utc(Instant instant) {

@@ -1,495 +1,804 @@
 /**
- * The 3D view: the Earth as a globe (D3's orthographic projection, drawn on a canvas every frame), so it
- * can be spun and zoomed smoothly. It draws the same data as the 2D map: country shading, AREAS, LINES and
- * POINTS layers from the layer list, plus the selected country, hover outline and search pin. Hover and
- * click report hits back to main.js, which shows the same tooltips, popups and country panel as in 2D.
+ * The 3D view: a globe drawn by MapLibre GL JS (open source, WebGL, with a globe projection since v5).
  *
- * Drag to spin (it keeps turning briefly when let go), wheel or pinch to zoom.
+ * It uses the same shapes as the flat map at the same detail: Natural Earth 1:50m countries and 1:10m
+ * states/provinces. MapLibre cuts them into tiles on the fly, so only what's in view is drawn, at the
+ * detail the zoom level needs, and the graphics card redraws every frame. That keeps turning and zooming
+ * smooth with far more detail than a canvas redrawn by hand.
+ *
+ * The globe owns no state of its own. main.js passes getters (layers, shading, selection, places, pin,
+ * base-map switches, which part of the screen is clear of panels), and render() brings the globe up to
+ * date. Hover and click report hits back to main.js, which shows the same tooltips, popups and country
+ * panel as on the flat map. Styling matches basemap.js and renderers.js.
+ *
+ * MapLibre (about 1 MB) loads the first time the globe is opened, so visitors who stay in 2D never fetch it.
  */
-import { rampColor, radiusFor, areaStep, AREA_ALPHAS, scale } from './renderers.js';
+import { radiusFor, areaStep, AREA_ALPHAS, scale, rampColor, MARKER_SIZE } from './renderers.js';
 import { withAlpha } from './theme.js';
 
-const MIN_ZOOM = 0.8;
-const MAX_ZOOM = 14;
-const FLY_MS = 900;
-const EARTH_RADIUS = 6371008.8; // metres, to match the flat map's scale when switching
+const SCRIPT = '/webjars/maplibre-gl/dist/maplibre-gl.js';
+const STYLESHEET = '/webjars/maplibre-gl/dist/maplibre-gl.css';
+const EARTH_CIRCUMFERENCE = 40075016.686; // metres at the equator
+const EARTH_RADIUS = 6371008.8; // metres
+const TILE_SIZE = 512;
+const MAX_ZOOM = 9;
+const FLY_MS = 1100;
+const NOTHING = ['==', ['get', 'code'], '\u0000']; // a filter no feature matches
+const HOVERED = ['case', ['boolean', ['feature-state', 'hover'], false], 1, 0]; // shown only for the hovered shape
+const KIND_ORDER = ['AREAS', 'LINES', 'POINTS']; // drawn bottom to top, as on the flat map
+
+const absolute = (path) => new URL(path, window.location.href).href;
+
+let library = null;
+function loadLibrary() {
+  if (!library) {
+    library = new Promise((resolve, reject) => {
+      const link = document.createElement('link');
+      link.rel = 'stylesheet';
+      link.href = STYLESHEET;
+      document.head.append(link);
+      const script = document.createElement('script');
+      script.src = SCRIPT;
+      script.onload = () => resolve(window.maplibregl);
+      script.onerror = () => reject(new Error("The globe's map library didn't load"));
+      document.head.append(script);
+    });
+  }
+  return library;
+}
+
+/** Latitude/longitude lines every 30°, like the flat map, with points every 2° so they follow the curve. */
+function graticule() {
+  const lines = [];
+  for (let lon = -150; lon <= 180; lon += 30) {
+    const line = [];
+    for (let lat = -84; lat <= 84; lat += 2) {
+      line.push([lon, lat]);
+    }
+    lines.push(line);
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    const line = [];
+    for (let lon = -180; lon <= 180; lon += 2) {
+      line.push([lon, lat]);
+    }
+    lines.push(line);
+  }
+  return { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: lines } };
+}
 
 /**
- * D3 treats a polygon ring as the area on its LEFT, so a ring wound the other way would cover the whole
- * world except the country. GeoJSON files wind rings either way; flip any polygon bigger than a hemisphere.
+ * Country outlines as lines, minus the edges that exist only because a flat file has to cut the world
+ * somewhere: along the 180th meridian (Russia, Fiji, Antarctica) and around the South Pole (Antarctica's
+ * shape runs down to -90°). On a globe there is no edge there, so drawing them showed a ring round the pole
+ * and seams across the land.
  */
-function rewind(feature) {
-  if (!feature || !feature.geometry || feature.__wound) {
-    return feature;
-  }
-  const g = feature.geometry;
-  const polygons = g.type === 'Polygon' ? [g.coordinates] : g.type === 'MultiPolygon' ? g.coordinates : [];
-  for (const polygon of polygons) {
-    if (d3.geoArea({ type: 'Polygon', coordinates: polygon }) > 2 * Math.PI) {
-      polygon.forEach((ring) => ring.reverse());
+function borderLines(countries) {
+  const artificial = (a, b) => (Math.abs(a[0]) > 179.99 && Math.abs(b[0]) > 179.99) || (a[1] < -84.9 && b[1] < -84.9);
+  const lines = [];
+  const addRing = (ring) => {
+    let run = [ring[0]];
+    for (let i = 1; i < ring.length; i++) {
+      if (artificial(ring[i - 1], ring[i])) {
+        if (run.length > 1) {
+          lines.push(run);
+        }
+        run = [ring[i]];
+      }
+      else {
+        run.push(ring[i]);
+      }
     }
+    if (run.length > 1) {
+      lines.push(run);
+    }
+  };
+  for (const f of countries.features) {
+    const g = f.geometry;
+    const polygons = g?.type === 'Polygon' ? [g.coordinates] : g?.type === 'MultiPolygon' ? g.coordinates : [];
+    polygons.forEach((polygon) => polygon.forEach(addRing));
   }
-  Object.defineProperty(feature, '__wound', { value: true });
-  return feature;
+  return { type: 'Feature', properties: {}, geometry: { type: 'MultiLineString', coordinates: lines } };
+}
+
+/** Marker icons are drawn at this radius (CSS pixels) and scaled per feature with icon-size. */
+const ICON_RADIUS = 16;
+
+/** A triangle or square marker as an image, in the points colour with a surface-coloured ring (as on the flat map). */
+function markerImage(shape, t) {
+  const ratio = 2;
+  const size = (ICON_RADIUS * 2 + 4) * ratio;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const g = canvas.getContext('2d');
+  const c = size / 2;
+  const r = ICON_RADIUS * ratio;
+  const corners = shape === 'triangle' ? 3 : 4;
+  const start = shape === 'triangle' ? -Math.PI / 2 : -Math.PI / 4; // point up; square sides level
+  g.beginPath();
+  for (let i = 0; i < corners; i++) {
+    const a = start + (i * 2 * Math.PI) / corners;
+    g.lineTo(c + r * Math.cos(a), c + r * Math.sin(a) + (shape === 'triangle' ? r * 0.2 : 0));
+  }
+  g.closePath();
+  g.fillStyle = withAlpha(t.points, 0.78);
+  g.fill();
+  g.lineWidth = 1.5 * ratio;
+  g.strokeStyle = t.surface;
+  g.stroke();
+  return { image: g.getImageData(0, 0, size, size), pixelRatio: ratio };
 }
 
 export function createGlobe({
-  canvas, getTheme, getLayers, getShading, getSelected, getPin, getBase, getFocus, markerScale, onHover, onLeave, onClick, onViewChange,
+  container, getTheme, getLayers, getShading, getSelected, getSelectedPlaces, getPin, getBase, getPadding, getHistory, getSelectedPast,
+  markerScale, onHover, onLeave, onClick, onMove, onViewChange,
 }) {
-  const ctx = canvas.getContext('2d');
-  const projection = d3.geoOrthographic().clipAngle(90).precision(0.5);
-  const path = d3.geoPath(projection, ctx);
-  const graticule = d3.geoGraticule10();
-  let countries = [];
-  let bounds = [];
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
-  let baseScale = 1;
-  let zoom = 1;
-  let rotation = [0, -15, 0];
-  let hovered = null;
+  let maplibregl = null;
+  let map = null;
+  let ready = null; // resolves once the map and its base layers exist
+  let loaded = false;
   let frame = 0;
   let visible = false;
-  let flight = null;
-  let spin = null;
 
-  // ---------------------------------------------------------------- drawing
+  let hoveredCountry = null;
+  let hoveredSubdivision = null;
+  let hoveredPast = null; // the version key of the past state under the mouse
+  let hoverEvent = null; // the latest mouse move, handled once per frame
+  let hoverFrame = 0;
+  let subdivisionsAdded = false;
+  let timezonesAdded = false;
+  let historyShown = null; // the past year's borders currently drawn (null: today's)
+  const applied = new Map(); // layer id + what -> last value set, so unchanged filters are never re-sent
+  let pinMarker = null;
+  let pinKey = '';
+  let paddingKey = '';
+  let themeKey = '';
+  let shadingKey = null;
+  const dataLayers = new Map(); // layer id -> { kind, data, factor, layerIds }
+
+  // ---------------------------------------------------------------- setting up
+
+  function create() {
+    if (!ready) {
+      ready = loadLibrary().then((lib) => new Promise((resolve) => {
+        maplibregl = lib;
+        const t = getTheme();
+        map = new maplibregl.Map({
+          container,
+          style: baseStyle(t),
+          center: [0, 15],
+          zoom: 1.5,
+          minZoom: 0,
+          maxZoom: MAX_ZOOM,
+          maxPitch: 0,
+          dragRotate: false,
+          pitchWithRotate: false,
+          touchPitch: false,
+          attributionControl: false,
+          renderWorldCopies: false,
+        });
+        map.touchZoomRotate.disableRotation();
+        map.keyboard.disableRotation();
+        themeKey = JSON.stringify(t);
+        wireEvents();
+        map.on('load', () => {
+          loaded = true;
+          resolve(map);
+          render();
+        });
+        fetch(absolute('/data/countries-50m.json'))
+          .then((response) => response.json())
+          .then((countries) => whenLoaded(() => map.getSource('borders').setData(borderLines(countries))))
+          .catch((err) => console.warn('Globe borders failed to load', err));
+      }));
+    }
+    return ready;
+  }
+
+  function baseStyle(t) {
+    return {
+      version: 8,
+      projection: { type: 'globe' },
+      sky: { 'atmosphere-blend': 0 },
+      sources: {
+        // promoteId: hover outlines use per-feature state, which (unlike changing a filter) doesn't make
+        // MapLibre cut the whole file into tiles again on every mouse move
+        countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0.3, promoteId: 'code' },
+        borders: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
+        history: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
+        // the past year's states as shapes, to hover, click and outline them (promoteId: hover by feature state)
+        'history-areas': { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3, promoteId: 'key' },
+        graticule: { type: 'geojson', data: graticule() },
+      },
+      layers: [
+        { id: 'ocean', type: 'background', paint: { 'background-color': t.ocean } },
+        { id: 'graticule', type: 'line', source: 'graticule', paint: { 'line-color': t.graticule, 'line-width': 1 } },
+        { id: 'country-fill', type: 'fill', source: 'countries', paint: { 'fill-color': t.land } },
+        { id: 'country-border', type: 'line', source: 'borders', paint: { 'line-color': t.border, 'line-width': 0.75 } },
+        // with the timeline in the past, that year's borders replace today's lines
+        { id: 'history-border', type: 'line', source: 'history', layout: { visibility: 'none' }, paint: { 'line-color': t.border, 'line-width': 0.9 } },
+        // time-zone layers go in here when first switched on (see ensureTimezones)
+        { id: 'timezones-anchor', type: 'background', layout: { visibility: 'none' } },
+        // subdivision layers go in here when they're first needed (see ensureSubdivisions)
+        { id: 'subdivisions-anchor', type: 'background', layout: { visibility: 'none' } },
+        { id: 'country-hover', type: 'line', source: 'countries', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
+        // the selected country's outline in the hover style, while a place inside it is picked
+        { id: 'country-context', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 1.5 } },
+        // a surface-coloured halo under the outline keeps it visible on both light and dark fills
+        { id: 'country-selected-halo', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
+        { id: 'country-selected', type: 'line', source: 'countries', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5 } },
+        { id: 'history-fill', type: 'fill', source: 'history-areas', layout: { visibility: 'none' }, paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } },
+        { id: 'history-hover', type: 'line', source: 'history-areas', paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED } },
+        { id: 'history-selected-halo', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.surface, 'line-width': 5 } },
+        { id: 'history-selected', type: 'line', source: 'history-areas', filter: NOTHING, paint: { 'line-color': t.select, 'line-width': 2.5 } },
+        // data layers are inserted under these, so areas < lines < points whatever order they're switched on
+        { id: 'anchor-AREAS', type: 'background', layout: { visibility: 'none' } },
+        { id: 'anchor-LINES', type: 'background', layout: { visibility: 'none' } },
+        { id: 'anchor-POINTS', type: 'background', layout: { visibility: 'none' } },
+      ],
+    };
+  }
+
+  function ensureSubdivisions() {
+    if (subdivisionsAdded) {
+      return;
+    }
+    subdivisionsAdded = true;
+    const t = getTheme();
+    map.addSource('subdivisions', { type: 'geojson', data: absolute('/data/subdivisions.json'), tolerance: 0.3, promoteId: 'code' });
+    const before = 'subdivisions-anchor';
+    // an invisible fill so states can be hovered and clicked anywhere inside, not just on their outline
+    map.addLayer({ id: 'subdivision-fill', type: 'fill', source: 'subdivisions', paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
+    map.addLayer({
+      id: 'subdivision-line', type: 'line', source: 'subdivisions',
+      paint: { 'line-color': t.border, 'line-width': 0.6, 'line-dasharray': [5, 5] },
+    }, before);
+    // a chosen state or region (several pieces for a group like Scotland): one translucent area
+    map.addLayer({ id: 'place-fill', type: 'fill', source: 'subdivisions', filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28) } }, before);
+    map.addLayer({ id: 'place-line', type: 'line', source: 'subdivisions', filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6 } }, before);
+    map.addLayer({
+      id: 'subdivision-hover', type: 'line', source: 'subdivisions',
+      paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': HOVERED },
+    }, 'country-selected-halo');
+  }
+
+  function whenLoaded(callback) {
+    if (loaded) {
+      callback();
+    }
+    else {
+      map.once('load', callback);
+    }
+  }
+
+  /** Time zones: every other zone faintly tinted so the bands read, with dashed edges (as on the flat map). */
+  function ensureTimezones() {
+    if (timezonesAdded) {
+      return;
+    }
+    timezonesAdded = true;
+    const t = getTheme();
+    map.addSource('timezones', { type: 'geojson', data: absolute('/data/timezones.json'), tolerance: 0.3 });
+    map.addLayer({
+      id: 'zone-fill', type: 'fill', source: 'timezones',
+      paint: { 'fill-color': t.select, 'fill-opacity': ['case', ['!=', ['%', ['floor', ['get', 'zone']], 2], 0], 0.07, 0] },
+    }, 'timezones-anchor');
+    map.addLayer({
+      id: 'zone-line', type: 'line', source: 'timezones',
+      paint: { 'line-color': withAlpha(t.select, 0.35), 'line-width': 0.8, 'line-dasharray': [4, 4] },
+    }, 'timezones-anchor');
+  }
+
+  // ---------------------------------------------------------------- keeping up with main.js
 
   function render() {
-    if (visible && !frame) {
-      frame = requestAnimationFrame(draw);
+    if (visible && loaded && !frame) {
+      frame = requestAnimationFrame(sync);
     }
   }
 
-  function resize() {
-    const box = canvas.getBoundingClientRect();
-    dpr = window.devicePixelRatio || 1;
-    width = box.width;
-    height = box.height;
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(height * dpr);
-    baseScale = Math.min(width, height) * 0.4;
-    render();
+  /** Calls `set` only when the value differs from the last one sent for this key. */
+  function once(key, value, set) {
+    const text = JSON.stringify(value);
+    if (applied.get(key) !== text) {
+      applied.set(key, text);
+      set();
+    }
   }
 
-  function center() {
-    return [-rotation[0], -rotation[1]];
+  function setVisibility(id, on) {
+    if (map.getLayer(id)) {
+      once(`${id}|visibility`, on, () => map.setLayoutProperty(id, 'visibility', on ? 'visible' : 'none'));
+    }
   }
 
-  function isFacing(lonLat) {
-    return d3.geoDistance(lonLat, center()) < Math.PI / 2 - 0.01;
+  /** Filters only change with the selection: changing one makes MapLibre re-cut that source's tiles. */
+  function setFilter(id, filter) {
+    if (map.getLayer(id)) {
+      once(`${id}|filter`, filter, () => map.setFilter(id, filter));
+    }
   }
 
-  function draw() {
+  function sync() {
     frame = 0;
+    if (!loaded) {
+      return;
+    }
     const t = getTheme();
+    const key = JSON.stringify(t);
+    if (key !== themeKey) {
+      themeKey = key;
+      applyTheme(t);
+    }
+    syncPadding(!map.isMoving());
+
     const base = getBase();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    // the globe's middle sits at the focus point: the window's centre, or above a phone's bottom sheet
-    projection.scale(baseScale * zoom).translate(getFocus?.() || [width / 2, height / 2]).rotate(rotation);
-    const r = projection.scale();
-    const [cx, cy] = projection.translate();
-
-    // ocean
-    ctx.beginPath();
-    path({ type: 'Sphere' });
-    ctx.fillStyle = t.ocean;
-    ctx.fill();
-
-    if (base.grid) {
-      ctx.beginPath();
-      path(graticule);
-      ctx.strokeStyle = t.graticule;
-      ctx.lineWidth = 1;
-      ctx.stroke();
+    setVisibility('graticule', base.grid);
+    const history = getHistory?.() || null;
+    if (history !== historyShown) {
+      historyShown = history;
+      map.getSource('history').setData(history ? borderLines({ features: history }) : { type: 'FeatureCollection', features: [] });
+      map.getSource('history-areas').setData({ type: 'FeatureCollection', features: history || [] });
+      hoveredPast = null;
+    }
+    setVisibility('country-border', base.borders && !history);
+    setVisibility('history-border', base.borders && Boolean(history));
+    setVisibility('history-fill', Boolean(history));
+    const pastKey = history ? getSelectedPast?.() : null;
+    setFilter('history-selected', pastKey ? ['==', ['get', 'key'], pastKey] : NOTHING);
+    setFilter('history-selected-halo', pastKey ? ['==', ['get', 'key'], pastKey] : NOTHING);
+    if (base.timezones) {
+      ensureTimezones();
+    }
+    if (timezonesAdded) {
+      setVisibility('zone-fill', base.timezones);
+      setVisibility('zone-line', base.timezones);
+    }
+    const places = getSelectedPlaces();
+    if (base.subdivisions || places.length) {
+      ensureSubdivisions();
+    }
+    if (subdivisionsAdded) {
+      setVisibility('subdivision-fill', base.subdivisions);
+      setVisibility('subdivision-line', base.subdivisions);
+      const chosen = places.length ? ['in', ['get', 'code'], ['literal', places]] : NOTHING;
+      setFilter('place-fill', chosen);
+      setFilter('place-line', chosen);
     }
 
-    // countries, coloured by the active shading layer
+    syncShading(t);
+
+    const selected = getSelected();
+    const byCode = (code) => (code ? ['==', ['get', 'code'], code] : NOTHING);
+    // with a place chosen inside the country, the country's own outline steps back to the hover style
+    setFilter('country-selected', places.length ? NOTHING : byCode(selected));
+    setFilter('country-selected-halo', places.length ? NOTHING : byCode(selected));
+    setFilter('country-context', places.length ? byCode(selected) : NOTHING);
+
+    syncPin();
+    syncDataLayers(t);
+  }
+
+  /** Country shading: one colour per ISO code, as a single match expression. */
+  function syncShading(t) {
     const shading = getShading();
-    for (const f of countries) {
-      ctx.beginPath();
-      path(f);
-      const props = shading ? shading.values.get(f.properties.iso) : null;
-      ctx.fillStyle = props && typeof props.value === 'number' ? rampColor(props.value, shading.legend, t.ramp) : t.land;
-      ctx.fill();
+    const key = shading ? shading.values : null;
+    if (key === shadingKey) {
+      return;
     }
-    ctx.beginPath();
-    for (const f of countries) {
-      path(f);
-    }
-    ctx.strokeStyle = base.borders ? t.border : t.land;
-    ctx.lineWidth = base.borders ? 0.7 : 0.4;
-    ctx.stroke();
-
-    // data layers: areas under lines under points
-    const layers = getLayers();
-    for (const { descriptor, data } of layers.filter((l) => l.descriptor.kind === 'AREAS')) {
-      for (const f of data.features) {
-        rewind(f);
-        ctx.beginPath();
-        path(f);
-        ctx.fillStyle = withAlpha(t.areas, AREA_ALPHAS[areaStep(f.properties.value, data.legend || { min: 0, max: 1 })]);
-        ctx.fill();
-        ctx.strokeStyle = withAlpha(t.areas, 0.9);
-        ctx.lineWidth = 1.2;
-        ctx.stroke();
+    shadingKey = key;
+    const pairs = [];
+    if (shading) {
+      for (const [iso, props] of shading.values) {
+        if (iso && typeof props.value === 'number') {
+          pairs.push(String(iso), rampColor(props.value, shading.legend, t.ramp));
+        }
       }
     }
-    for (const { data } of layers.filter((l) => l.descriptor.kind === 'LINES')) {
-      for (const f of data.features) {
-        ctx.beginPath();
-        path(f);
-        ctx.strokeStyle = withAlpha(t.lines, 0.85);
-        ctx.lineWidth = 1 + scale(f.properties.value, data.legend || { min: 0, max: 1 }) * 4;
-        ctx.stroke();
-      }
-    }
-    const factor = markerScale();
-    for (const { data } of layers.filter((l) => l.descriptor.kind === 'POINTS')) {
-      const legend = data.legend || { min: 0, max: 1 };
-      const points = data.features
-        .filter((f) => f.geometry && f.geometry.type === 'Point' && isFacing(f.geometry.coordinates))
-        .sort((a, b) => b.properties.value - a.properties.value); // big ones underneath
-      for (const f of points) {
-        const [x, y] = projection(f.geometry.coordinates);
-        const radius = Math.max(3, radiusFor(f.properties.value, legend, factor));
-        ctx.beginPath();
-        ctx.arc(x, y, radius, 0, 2 * Math.PI);
-        ctx.fillStyle = withAlpha(t.points, 0.78);
-        ctx.fill();
-        ctx.strokeStyle = t.surface;
-        ctx.lineWidth = 1.5;
-        ctx.stroke();
-      }
-    }
+    map.setPaintProperty('country-fill', 'fill-color', pairs.length ? ['match', ['get', 'iso'], ...pairs, t.land] : t.land);
+  }
 
-    // selection and hover outlines
-    const selected = countries.find((f) => f.properties.code === getSelected());
-    if (selected) {
-      ctx.beginPath();
-      path(selected);
-      ctx.strokeStyle = t.surface;
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = t.select;
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
+  function syncPadding(animate) {
+    const padding = getPadding();
+    const key = JSON.stringify(padding);
+    if (key === paddingKey) {
+      return;
     }
-    if (hovered && hovered.type === 'country' && hovered.feature !== selected) {
-      ctx.beginPath();
-      path(hovered.feature);
-      ctx.strokeStyle = t.select;
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
+    paddingKey = key;
+    if (animate) {
+      map.easeTo({ padding, duration: 300 });
     }
+    else {
+      map.setPadding(padding);
+    }
+  }
 
+  function syncPin() {
     const pin = getPin();
-    if (pin && isFacing(pin.lonLat)) {
-      const [x, y] = projection(pin.lonLat);
-      ctx.beginPath();
-      ctx.arc(x, y, 6, 0, 2 * Math.PI);
-      ctx.fillStyle = t.select;
-      ctx.fill();
-      ctx.strokeStyle = t.surface;
-      ctx.lineWidth = 2;
-      ctx.stroke();
-      ctx.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 4;
-      ctx.strokeText(pin.label, x, y - 12);
-      ctx.fillStyle = t.ink;
-      ctx.fillText(pin.label, x, y - 12);
-    }
-
-    // a soft light from the upper left and a darker limb make the sphere read as round
-    const shade = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.4, r * 0.1, cx, cy, r);
-    shade.addColorStop(0, 'rgba(255, 255, 255, 0.10)');
-    shade.addColorStop(0.7, 'rgba(255, 255, 255, 0)');
-    shade.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
-    ctx.beginPath();
-    path({ type: 'Sphere' });
-    ctx.fillStyle = shade;
-    ctx.fill();
-    ctx.strokeStyle = t.edge;
-    ctx.lineWidth = 1;
-    ctx.stroke();
-
-    const now = `${rotation[0].toFixed(2)}/${rotation[1].toFixed(2)}/${zoom.toFixed(3)}`;
-    if (now !== lastView) {
-      lastView = now;
-      onViewChange?.(viewNow());
-    }
-  }
-  let lastView = '';
-
-  /** Where the globe is looking, and how many metres of ground one pixel covers at the centre. */
-  function viewNow() {
-    return { center: center(), zoom, metresPerPixel: EARTH_RADIUS / (baseScale * zoom) };
-  }
-
-  // ---------------------------------------------------------------- hit testing
-
-  function hitAt(x, y) {
-    const layers = getLayers();
-    const factor = markerScale();
-    // markers first: the nearest one within its radius (plus a few pixels' grace)
-    for (const { descriptor, data } of [...layers].reverse().filter((l) => l.descriptor.kind === 'POINTS')) {
-      let best = null;
-      for (const f of data.features) {
-        if (!f.geometry || f.geometry.type !== 'Point' || !isFacing(f.geometry.coordinates)) {
-          continue;
-        }
-        const [px, py] = projection(f.geometry.coordinates);
-        const d = Math.hypot(px - x, py - y);
-        const reach = Math.max(3, radiusFor(f.properties.value, data.legend || { min: 0, max: 1 }, factor)) + 5;
-        if (d <= reach && (!best || d < best.d)) {
-          best = { d, f };
-        }
-      }
-      if (best) {
-        return { type: 'feature', layerId: descriptor.id, properties: best.f.properties, lonLat: best.f.geometry.coordinates };
-      }
-    }
-    const lonLat = projection.invert([x, y]);
-    if (!lonLat || d3.geoDistance(lonLat, center()) > Math.PI / 2) {
-      return null; // off the globe
-    }
-    for (const { descriptor, data } of [...layers].reverse().filter((l) => l.descriptor.kind === 'AREAS')) {
-      const area = data.features.find((f) => d3.geoContains(rewind(f), lonLat));
-      if (area) {
-        return { type: 'feature', layerId: descriptor.id, properties: area.properties, lonLat };
-      }
-    }
-    for (let i = 0; i < countries.length; i++) {
-      const [[w, s], [e, n]] = bounds[i];
-      const inBox = s <= lonLat[1] && lonLat[1] <= n && (w <= e ? w <= lonLat[0] && lonLat[0] <= e : lonLat[0] >= w || lonLat[0] <= e);
-      if (inBox && d3.geoContains(countries[i], lonLat)) {
-        return { type: 'country', feature: countries[i], properties: countries[i].properties, lonLat };
-      }
-    }
-    return { type: 'ocean', lonLat };
-  }
-
-  // ---------------------------------------------------------------- interaction
-
-  const pointers = new Map();
-  let drag = null;
-  let pinch = null;
-
-  function stopMotion() {
-    if (spin) {
-      cancelAnimationFrame(spin);
-      spin = null;
-    }
-    flight = null;
-  }
-
-  canvas.addEventListener('pointerdown', (event) => {
-    try {
-      canvas.setPointerCapture(event.pointerId); // keep receiving moves if the drag leaves the canvas
-    }
-    catch {
-      // synthetic or already-ended pointers can't be captured; the drag still works without it
-    }
-    pointers.set(event.pointerId, [event.clientX, event.clientY]);
-    stopMotion();
-    if (pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      pinch = { distance: Math.hypot(a[0] - b[0], a[1] - b[1]), zoom };
-      drag = null;
-    }
-    else {
-      drag = { x: event.clientX, y: event.clientY, moved: 0, vx: 0, vy: 0, time: performance.now() };
-    }
-  });
-
-  canvas.addEventListener('pointermove', (event) => {
-    const box = canvas.getBoundingClientRect();
-    if (pointers.has(event.pointerId)) {
-      pointers.set(event.pointerId, [event.clientX, event.clientY]);
-    }
-    if (pinch && pointers.size === 2) {
-      const [a, b] = [...pointers.values()];
-      zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, pinch.zoom * Math.hypot(a[0] - b[0], a[1] - b[1]) / pinch.distance));
-      render();
+    const key = pin ? `${pin.lonLat}|${pin.label}` : '';
+    if (key === pinKey) {
       return;
     }
-    if (drag) {
-      const dx = event.clientX - drag.x;
-      const dy = event.clientY - drag.y;
-      const degreesPerPixel = 180 / (Math.PI * projection.scale()); // the point under the cursor follows it
-      rotation = [rotation[0] + dx * degreesPerPixel, Math.max(-89, Math.min(89, rotation[1] - dy * degreesPerPixel)), 0];
-      const now = performance.now();
-      const dt = Math.max(1, now - drag.time);
-      drag = { x: event.clientX, y: event.clientY, moved: drag.moved + Math.abs(dx) + Math.abs(dy),
-        vx: (dx * degreesPerPixel) / dt, vy: (-dy * degreesPerPixel) / dt, time: now };
-      onLeave();
-      render();
-      return;
-    }
-    const hit = hitAt(event.clientX - box.left, event.clientY - box.top);
-    const changed = (hit?.feature || hit?.properties) !== (hovered?.feature || hovered?.properties);
-    hovered = hit && hit.type !== 'ocean' ? hit : null;
-    canvas.style.cursor = hovered ? 'pointer' : 'grab';
-    if (hovered) {
-      onHover(hovered, event.clientX, event.clientY);
-    }
-    else {
-      onLeave();
-    }
-    if (changed) {
-      render();
-    }
-  });
-
-  function release(event) {
-    pointers.delete(event.pointerId);
-    if (pinch) {
-      if (pointers.size < 2) {
-        pinch = null;
-      }
-      return;
-    }
-    if (!drag) {
-      return;
-    }
-    const wasClick = drag.moved < 5;
-    const { vx, vy } = drag;
-    const recent = performance.now() - drag.time < 80;
-    drag = null;
-    if (wasClick && event.type === 'pointerup') {
-      const box = canvas.getBoundingClientRect();
-      onClick(hitAt(event.clientX - box.left, event.clientY - box.top), event.clientX, event.clientY);
-      return;
-    }
-    if (recent && Math.hypot(vx, vy) > 0.005) {
-      // keep turning, slowing down; capped so a hard flick can't send the globe spinning half way round
-      const MAX_DEGREES_PER_FRAME = 2.5;
-      let velocity = [vx * 16, vy * 16];
-      const speed = Math.hypot(...velocity);
-      if (speed > MAX_DEGREES_PER_FRAME) {
-        velocity = velocity.map((v) => (v * MAX_DEGREES_PER_FRAME) / speed);
-      }
-      const step = () => {
-        velocity = [velocity[0] * 0.94, velocity[1] * 0.94];
-        rotation = [rotation[0] + velocity[0], Math.max(-89, Math.min(89, rotation[1] + velocity[1])), 0];
-        draw();
-        spin = Math.hypot(...velocity) > 0.01 ? requestAnimationFrame(step) : null;
-      };
-      spin = requestAnimationFrame(step);
+    pinKey = key;
+    pinMarker?.remove();
+    pinMarker = null;
+    if (pin) {
+      const element = document.createElement('div');
+      element.className = 'globe-pin';
+      const dot = document.createElement('i');
+      const label = document.createElement('span');
+      label.textContent = pin.label;
+      element.append(dot, label);
+      pinMarker = new maplibregl.Marker({ element, anchor: 'center' }).setLngLat(pin.lonLat).addTo(map);
     }
   }
-  canvas.addEventListener('pointerup', release);
-  canvas.addEventListener('pointercancel', release);
-  canvas.addEventListener('pointerleave', () => {
-    if (!drag) {
-      hovered = null;
-      onLeave();
-      render();
-    }
-  });
 
-  canvas.addEventListener('wheel', (event) => {
-    event.preventDefault();
-    stopMotion();
-    zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * Math.exp(-event.deltaY * 0.0015)));
-    render();
-  }, { passive: false });
-
-  new ResizeObserver(resize).observe(canvas);
-
-  // ---------------------------------------------------------------- flying to places
-
-  function flyTo(lonLat, targetZoom = zoom) {
-    stopMotion();
-    const from = { rotation: [...rotation], zoom };
-    const to = { rotation: [-lonLat[0], Math.max(-89, Math.min(89, -lonLat[1])), 0], zoom: Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, targetZoom)) };
-    // turn the short way round
-    while (to.rotation[0] - from.rotation[0] > 180) {
-      to.rotation[0] -= 360;
-    }
-    while (to.rotation[0] - from.rotation[0] < -180) {
-      to.rotation[0] += 360;
-    }
-    const interpolate = d3.interpolate(from, to);
-    const start = performance.now();
-    const token = {};
-    flight = token;
-    const step = (now) => {
-      if (flight !== token) {
-        return;
+  /** The marker size, fill density or line width each feature needs, worked out as the flat map does. */
+  function annotate(kind, data, factor) {
+    const legend = data.legend || { min: 0, max: 1 };
+    const features = [];
+    for (const f of data.features) {
+      if (!f.geometry) {
+        continue;
       }
-      const k = d3.easeCubicInOut(Math.min(1, (now - start) / FLY_MS));
-      const state = interpolate(k);
-      rotation = state.rotation;
-      zoom = state.zoom;
-      draw();
-      if (k < 1) {
-        requestAnimationFrame(step);
+      const extra = {};
+      if (kind === 'POINTS') {
+        extra._r = Math.max(3, radiusFor(f.properties.value, legend, factor) * (MARKER_SIZE[f.properties.marker] || 1));
+        extra._sort = -extra._r; // big markers underneath, small ones on top
+      }
+      else if (kind === 'AREAS') {
+        const step = areaStep(f.properties.value, legend);
+        extra._a = AREA_ALPHAS[step];
+        extra._sort = step; // denser (higher-value) shapes on top of fainter ones
+      }
+      else if (kind === 'LINES') {
+        extra._w = 1 + scale(f.properties.value, legend) * 4;
+      }
+      features.push({ type: 'Feature', geometry: f.geometry, properties: { ...f.properties, ...extra } });
+    }
+    return { type: 'FeatureCollection', features };
+  }
+
+  /** Adds (or, after a theme change, redraws) the marker images a point layer uses. */
+  function ensureMarkerImages(t) {
+    for (const shape of ['triangle', 'square']) {
+      const { image, pixelRatio } = markerImage(shape, t);
+      if (map.hasImage(`marker-${shape}`)) {
+        map.updateImage(`marker-${shape}`, image);
       }
       else {
-        flight = null;
+        map.addImage(`marker-${shape}`, image, { pixelRatio });
       }
-    };
-    requestAnimationFrame(step);
+    }
+  }
+
+  function addDataLayer(id, kind, t, marker = 'circle') {
+    const source = `data:${id}`;
+    const before = `anchor-${kind}`;
+    const ids = [];
+    if (kind === 'AREAS') {
+      map.addLayer({
+        id: `${source}:fill`, type: 'fill', source, layout: { 'fill-sort-key': ['get', '_sort'] },
+        paint: { 'fill-color': t.areas, 'fill-opacity': ['get', '_a'] },
+      }, before);
+      map.addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.areas, 0.9), 'line-width': 1.25 } }, before);
+      ids.push(`${source}:fill`, `${source}:line`);
+    }
+    else if (kind === 'LINES') {
+      map.addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.lines, 0.85), 'line-width': ['get', '_w'] } }, before);
+      ids.push(`${source}:line`);
+    }
+    else if (kind === 'POINTS' && marker !== 'circle') {
+      // triangles and squares: images scaled to each feature's size (MapLibre's circles can't take other shapes)
+      ensureMarkerImages(t);
+      map.addLayer({
+        id: `${source}:points`, type: 'symbol', source,
+        layout: {
+          'icon-image': `marker-${marker}`,
+          'icon-size': ['/', ['get', '_r'], ICON_RADIUS],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+          'symbol-sort-key': ['get', '_sort'],
+        },
+      }, before);
+      ids.push(`${source}:points`);
+    }
+    else if (kind === 'POINTS') {
+      map.addLayer({
+        id: `${source}:points`, type: 'circle', source, layout: { 'circle-sort-key': ['get', '_sort'] },
+        paint: {
+          'circle-radius': ['get', '_r'],
+          'circle-color': t.points,
+          'circle-opacity': 0.78,
+          'circle-stroke-color': t.surface, // a ring separates overlapping markers
+          'circle-stroke-width': 1.5,
+        },
+      }, before);
+      ids.push(`${source}:points`);
+    }
+    return ids;
+  }
+
+  function syncDataLayers(t) {
+    const wanted = new Map(getLayers().filter((l) => KIND_ORDER.includes(l.descriptor.kind)).map((l) => [l.descriptor.id, l]));
+    for (const [id, entry] of dataLayers) {
+      if (!wanted.has(id)) {
+        entry.layerIds.forEach((layerId) => map.removeLayer(layerId));
+        map.removeSource(`data:${id}`);
+        dataLayers.delete(id);
+      }
+    }
+    const factor = markerScale();
+    for (const [id, { descriptor, data }] of wanted) {
+      let entry = dataLayers.get(id);
+      if (!entry) {
+        map.addSource(`data:${id}`, { type: 'geojson', data: annotate(descriptor.kind, data, factor) });
+        const marker = MARKER_SIZE[data.features[0]?.properties?.marker] ? data.features[0].properties.marker : 'circle';
+        entry = { kind: descriptor.kind, data, factor, marker, layerIds: addDataLayer(id, descriptor.kind, t, marker) };
+        dataLayers.set(id, entry);
+      }
+      else if (entry.data !== data || entry.factor !== factor) {
+        map.getSource(`data:${id}`).setData(annotate(descriptor.kind, data, factor));
+        entry.data = data;
+        entry.factor = factor;
+      }
+    }
+  }
+
+  function applyTheme(t) {
+    const paint = (id, property, value) => map.getLayer(id) && map.setPaintProperty(id, property, value);
+    paint('ocean', 'background-color', t.ocean);
+    paint('graticule', 'line-color', t.graticule);
+    paint('country-border', 'line-color', t.border);
+    paint('history-border', 'line-color', t.border);
+    paint('history-hover', 'line-color', t.select);
+    paint('history-selected-halo', 'line-color', t.surface);
+    paint('history-selected', 'line-color', t.select);
+    paint('zone-fill', 'fill-color', t.select);
+    paint('zone-line', 'line-color', withAlpha(t.select, 0.35));
+    paint('country-hover', 'line-color', t.select);
+    paint('country-context', 'line-color', t.select);
+    paint('country-selected-halo', 'line-color', t.surface);
+    paint('country-selected', 'line-color', t.select);
+    paint('subdivision-line', 'line-color', t.border);
+    paint('place-fill', 'fill-color', withAlpha(t.select, 0.28));
+    paint('place-line', 'line-color', withAlpha(t.select, 0.5));
+    paint('subdivision-hover', 'line-color', t.select);
+    for (const [id, entry] of dataLayers) {
+      const source = `data:${id}`;
+      if (entry.kind === 'AREAS') {
+        paint(`${source}:fill`, 'fill-color', t.areas);
+        paint(`${source}:line`, 'line-color', withAlpha(t.areas, 0.9));
+      }
+      else if (entry.kind === 'LINES') {
+        paint(`${source}:line`, 'line-color', withAlpha(t.lines, 0.85));
+      }
+      else if (entry.marker !== 'circle') {
+        ensureMarkerImages(t); // drawn images: redraw them in the new colours
+      }
+      else {
+        paint(`${source}:points`, 'circle-color', t.points);
+        paint(`${source}:points`, 'circle-stroke-color', t.surface);
+      }
+    }
+    shadingKey = undefined; // recolour the shading with the new ramp
+  }
+
+  // ---------------------------------------------------------------- hover and click
+
+  function layerIdsOf(kind) {
+    return [...dataLayers.entries()].filter(([, e]) => e.kind === kind).flatMap(([, e]) => e.layerIds);
+  }
+
+  function dataLayerIdOf(feature) {
+    return feature.layer.id.split(':')[1];
+  }
+
+  /** What's under a screen point, in the flat map's order: markers, lines, areas, states, countries. */
+  function hitAt(point) {
+    const near = [[point.x - 5, point.y - 5], [point.x + 5, point.y + 5]];
+    const points = layerIdsOf('POINTS');
+    if (points.length) {
+      const found = map.queryRenderedFeatures(near, { layers: points });
+      if (found.length) {
+        const distance = (f) => {
+          const p = map.project(f.geometry.coordinates);
+          return Math.hypot(p.x - point.x, p.y - point.y);
+        };
+        const f = found.reduce((a, b) => (distance(b) < distance(a) ? b : a));
+        return { type: 'feature', layerId: dataLayerIdOf(f), properties: f.properties, lonLat: f.geometry.coordinates };
+      }
+    }
+    const lonLat = map.unproject(point).toArray();
+    for (const [ids, box] of [[layerIdsOf('LINES'), near], [layerIdsOf('AREAS').filter((id) => id.endsWith(':fill')), point]]) {
+      if (ids.length) {
+        const found = map.queryRenderedFeatures(box, { layers: ids });
+        if (found.length) {
+          return { type: 'feature', layerId: dataLayerIdOf(found[0]), properties: found[0].properties, lonLat };
+        }
+      }
+    }
+    if (subdivisionsAdded && getBase().subdivisions) {
+      const found = map.queryRenderedFeatures(point, { layers: ['subdivision-fill'] });
+      if (found.length) {
+        return { type: 'subdivision', properties: found[0].properties, lonLat };
+      }
+    }
+    if (historyShown) {
+      // on a past year, the states of that year are what's picked, not today's countries
+      const past = map.queryRenderedFeatures(point, { layers: ['history-fill'] });
+      if (past.length) {
+        return { type: 'past', properties: past[0].properties, lonLat };
+      }
+    }
+    const found = map.queryRenderedFeatures(point, { layers: ['country-fill'] });
+    if (found.length) {
+      return { type: 'country', properties: found[0].properties, lonLat };
+    }
+    // open sea, if the point is on the globe at all (not in the space around it)
+    const back = map.project(lonLat);
+    return Math.hypot(back.x - point.x, back.y - point.y) < 1 ? { type: 'sea', properties: {}, lonLat } : null;
+  }
+
+  /** Moves the hover outline: per-feature state, so nothing has to be re-cut or re-filtered. */
+  function setHovered(country, subdivision, past = null) {
+    if (past !== hoveredPast) {
+      if (hoveredPast) {
+        map.setFeatureState({ source: 'history-areas', id: hoveredPast }, { hover: false });
+      }
+      if (past && past !== getSelectedPast?.()) {
+        map.setFeatureState({ source: 'history-areas', id: past }, { hover: true });
+      }
+      hoveredPast = past;
+    }
+    const selected = getSelected();
+    const outlineCountry = country && country !== selected && !subdivision ? country : null;
+    if (outlineCountry !== hoveredCountry) {
+      if (hoveredCountry) {
+        map.setFeatureState({ source: 'countries', id: hoveredCountry }, { hover: false });
+      }
+      if (outlineCountry) {
+        map.setFeatureState({ source: 'countries', id: outlineCountry }, { hover: true });
+      }
+      hoveredCountry = outlineCountry;
+    }
+    if (subdivision !== hoveredSubdivision && subdivisionsAdded) {
+      if (hoveredSubdivision) {
+        map.setFeatureState({ source: 'subdivisions', id: hoveredSubdivision }, { hover: false });
+      }
+      if (subdivision) {
+        map.setFeatureState({ source: 'subdivisions', id: subdivision }, { hover: true });
+      }
+      hoveredSubdivision = subdivision;
+    }
+  }
+
+  function hover() {
+    hoverFrame = 0;
+    const event = hoverEvent;
+    if (!event || !loaded) {
+      return;
+    }
+    const hit = hitAt(event.point);
+    map.getCanvas().style.cursor = hit && hit.type !== 'sea' ? 'pointer' : '';
+    setHovered(hit?.type === 'country' ? hit.properties.code : null, hit?.type === 'subdivision' ? hit.properties.code : null,
+      hit?.type === 'past' ? hit.properties.key : null);
+    if (hit) {
+      onHover(hit, event.originalEvent.clientX, event.originalEvent.clientY);
+    }
+    else {
+      onLeave();
+    }
+  }
+
+  function wireEvents() {
+    map.on('mousemove', (event) => {
+      if (event.originalEvent.buttons) {
+        return; // dragging
+      }
+      // a mouse can report moves faster than the screen redraws: look up what's underneath once per frame
+      hoverEvent = event;
+      hoverFrame = hoverFrame || requestAnimationFrame(hover);
+    });
+    map.on('mouseout', () => {
+      hoverEvent = null;
+      setHovered(null, null);
+      onLeave();
+    });
+    map.on('dragstart', () => {
+      setHovered(null, null);
+      onLeave();
+    });
+    map.on('click', (event) => {
+      onClick(hitAt(event.point), event.originalEvent.clientX, event.originalEvent.clientY);
+    });
+    map.on('move', () => onMove?.());
+    map.on('resize', render); // e.g. a phone turned sideways: the clear part of the screen changes
+    map.on('moveend', () => onViewChange?.(viewNow()));
+  }
+
+  // ---------------------------------------------------------------- the view
+
+  /** Metres of ground one pixel covers at the middle of the view, measured rather than assumed. */
+  function metresPerPixel() {
+    const p = map.project(map.getCenter());
+    return map.unproject([p.x - 1, p.y]).distanceTo(map.unproject([p.x + 1, p.y])) / 2;
+  }
+
+  /** The zoom level at which one pixel covers `mpp` metres at latitude `lat`, calibrated against the current view. */
+  function zoomFor(lat, mpp) {
+    const centre = map.getCenter();
+    const nominal = (z, latitude) => (EARTH_CIRCUMFERENCE * Math.cos((latitude * Math.PI) / 180)) / (TILE_SIZE * 2 ** z);
+    const k = metresPerPixel() / nominal(map.getZoom(), centre.lat) || 1;
+    const z = Math.log2((k * EARTH_CIRCUMFERENCE * Math.cos((lat * Math.PI) / 180)) / (TILE_SIZE * mpp));
+    return Math.min(MAX_ZOOM, Math.max(0, z));
+  }
+
+  function viewNow() {
+    return map && loaded ? { center: map.getCenter().toArray(), metresPerPixel: metresPerPixel() } : null;
   }
 
   return {
-    setCountries(features) {
-      countries = features.map(rewind);
-      bounds = countries.map((f) => d3.geoBounds(f));
-      render();
-    },
-    setVisible(value) {
-      visible = value;
-      canvas.hidden = !value;
-      if (value) {
-        resize();
-      }
-      else {
-        stopMotion();
-      }
-    },
     render,
-    /** Where the globe is looking, for switching back to 2D. */
-    view: viewNow,
-    /** Look at a place at a ground scale, without animating (used when switching from 2D; call once visible). */
-    lookAt(lonLat, metresPerPixel) {
-      rotation = [-lonLat[0], Math.max(-89, Math.min(89, -lonLat[1])), 0];
-      zoom = Math.min(MAX_ZOOM, Math.max(1, EARTH_RADIUS / (metresPerPixel * baseScale))); // at least the whole globe
-      render();
+
+    /** Shows or hides the globe; the first time, loads MapLibre and builds the map. */
+    async setVisible(value) {
+      visible = value;
+      container.hidden = !value;
+      if (value) {
+        await create();
+        map.resize();
+        render();
+      }
     },
-    flyTo,
-    /** Frames a [west, south, east, north] box. */
-    flyToBox(bbox, lonLat) {
-      if (!bbox) {
-        flyTo(lonLat, Math.max(zoom, 4));
+
+    /** Where the globe is looking and its ground scale (null until it has loaded). */
+    view: viewNow,
+
+    /**
+     * Looks at a place at a ground scale (metres per pixel), without animating. The flat map's whole-world
+     * view would make a small globe, so the globe is never smaller than most of the clear part of the screen.
+     */
+    async lookAt(lonLat, mpp) {
+      await create();
+      syncPadding(false);
+      const { top, right, bottom, left } = getPadding();
+      const clear = Math.min(container.clientWidth - left - right, container.clientHeight - top - bottom);
+      const wholeGlobe = EARTH_RADIUS / (0.45 * Math.max(200, clear)); // metres per pixel for that radius
+      // the flat map may not have a size yet (e.g. a 3D link opening in a background tab): show the whole globe
+      const valid = lonLat.every(Number.isFinite) && Number.isFinite(mpp);
+      const center = valid ? lonLat : [0, 15];
+      map.jumpTo({ center, zoom: zoomFor(center[1], valid ? Math.min(mpp, wholeGlobe) : wholeGlobe) });
+    },
+
+    /** Flies to a place at a ground scale (metres per pixel). */
+    async flyTo(lonLat, mpp) {
+      await create();
+      if (!lonLat.every(Number.isFinite) || !Number.isFinite(mpp)) {
         return;
       }
-      const span = Math.max(bbox[2] - bbox[0], bbox[3] - bbox[1], 1);
-      flyTo([(bbox[0] + bbox[2]) / 2, (bbox[1] + bbox[3]) / 2], Math.min(MAX_ZOOM, Math.max(1, 90 / span)));
+      syncPadding(false);
+      map.flyTo({ center: lonLat, zoom: zoomFor(lonLat[1], mpp), duration: FLY_MS, essential: true });
     },
-    flyToCountry(code) {
-      const f = countries.find((c) => c.properties.code === code);
-      if (f) {
-        // like the flat map, frame the largest piece (France without French Guiana, the US without Alaska)
-        let shape = f;
-        if (f.geometry.type === 'MultiPolygon') {
-          shape = f.geometry.coordinates
-            .map((coordinates) => ({ type: 'Polygon', coordinates }))
-            .reduce((a, b) => (d3.geoArea(b) > d3.geoArea(a) ? b : a));
-        }
-        const [[w, s], [e, n]] = d3.geoBounds(shape);
-        const box = w <= e ? [w, s, e, n] : [w, s, e + 360, n]; // crossing the date line
-        this.flyToBox(box, d3.geoCentroid(shape));
-      }
-    },
+
     zoomBy(factor) {
-      stopMotion();
-      zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom * factor));
-      render();
+      map?.easeTo({ zoom: map.getZoom() + Math.log2(factor), duration: 250 });
+    },
+
+    /** Screen position of a place, or null when it's on the far side of the globe or the globe isn't showing. */
+    project(lonLat) {
+      if (!map || !loaded || !visible) {
+        return null;
+      }
+      const p = map.project(lonLat);
+      const back = map.unproject(p);
+      const dLon = Math.abs(((back.lng - lonLat[0] + 540) % 360) - 180);
+      if (dLon > 0.01 || Math.abs(back.lat - lonLat[1]) > 0.01) {
+        return null;
+      }
+      const box = container.getBoundingClientRect();
+      return [box.left + p.x, box.top + p.y];
     },
   };
 }

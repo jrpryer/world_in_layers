@@ -6,6 +6,7 @@
  * visitor can never change what another sees (requirement 3), and any view can be shared as a link.
  *
  *   ?layers=earthquakes,languages&base=borders,grid&at=1964&country=JP&languages.language=es&view=2.5/0/0&theme=dark&mode=3d
+ *   ?at=1960&past=365   (the Soviet Union as it was on 1 January 1960)
  */
 const DEFAULT_LAYERS = ['earthquakes'];
 const DEFAULT_BASE = ['borders', 'grid'];
@@ -39,6 +40,8 @@ export function readState(search = window.location.search) {
     base: new Set(list('base', DEFAULT_BASE)),
     at: at && /^\d{4}(-\d{2})?$/.test(at) ? at : null,
     country: params.get('country') || null,
+    // a state of the past picked on the timeline (CShapes state code), e.g. past=365 for the Soviet Union in 1960
+    past: /^\d+$/.test(params.get('past') || '') ? Number(params.get('past')) : null,
     options,
     view,
   };
@@ -58,6 +61,9 @@ export function writeState(state) {
     }
     if (state.country) {
       params.set('country', state.country);
+    }
+    if (state.past) {
+      params.set('past', state.past);
     }
     if (state.theme) {
       params.set('theme', state.theme);

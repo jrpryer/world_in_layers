@@ -164,21 +164,31 @@ function vectorRenderer(descriptor, ctx, styleFor) {
   };
 }
 
+/**
+ * Marker shapes, so point layers that share the points colour stay apart: a feature's `marker` property
+ * picks one (earthquakes are circles, volcanoes triangles, fire squares squares). Squares are drawn a little
+ * smaller: they stand for areas packed side by side.
+ */
+export const MARKER_SIZE = { circle: 1, triangle: 1.25, square: 0.8 };
+
 function pointsRenderer(descriptor, ctx) {
   return vectorRenderer(descriptor, ctx, (feature, legend, cache) => {
-    const radius = Math.max(3, Math.round(radiusFor(feature.get('value'), legend, ctx.markerScale()) * 2) / 2);
-    let style = cache.get(radius);
+    const marker = MARKER_SIZE[feature.get('marker')] ? feature.get('marker') : 'circle';
+    const radius = Math.max(3, Math.round(radiusFor(feature.get('value'), legend, ctx.markerScale()) * MARKER_SIZE[marker] * 2) / 2);
+    const key = `${marker}|${radius}`;
+    let style = cache.get(key);
     if (!style) {
       const t = ctx.theme();
+      const fill = new ol.style.Fill({ color: withAlpha(t.points, 0.78) });
+      const stroke = new ol.style.Stroke({ color: t.surface, width: 1.5 }); // a ring separates overlapping markers
+      const image = marker === 'circle'
+        ? new ol.style.Circle({ radius, fill, stroke })
+        : new ol.style.RegularShape({ points: marker === 'triangle' ? 3 : 4, radius, angle: marker === 'square' ? Math.PI / 4 : 0, fill, stroke });
       style = new ol.style.Style({
-        image: new ol.style.Circle({
-          radius,
-          fill: new ol.style.Fill({ color: withAlpha(t.points, 0.78) }),
-          stroke: new ol.style.Stroke({ color: t.surface, width: 1.5 }), // ring separates overlapping markers
-        }),
+        image,
         zIndex: -Math.round(radius * 10), // big markers underneath, small ones on top
       });
-      cache.set(radius, style);
+      cache.set(key, style);
     }
     return style;
   });
@@ -233,7 +243,11 @@ export function formatValue(value, legend) {
     && (legend.max - legend.min >= 10 || legend.scale === 'log');
   const abs = Math.abs(value);
   let text;
-  if (wholeNumbers || abs >= 100) {
+  if (abs >= 10_000) {
+    // big counts (e.g. population) as 68M or 1.4B, short enough for a legend tick
+    text = value.toLocaleString('en', { notation: 'compact', maximumSignificantDigits: 2 });
+  }
+  else if (wholeNumbers || abs >= 100) {
     text = Math.round(value).toLocaleString('en');
   }
   else if (abs !== 0 && abs < 1) {
@@ -304,10 +318,11 @@ export function legendElement(descriptor, data, ctx) {
   }
   else if (descriptor.kind === 'POINTS') {
     const sizes = el('div', 'legend-sizes');
+    const marker = MARKER_SIZE[data.features[0]?.properties?.marker] ? data.features[0].properties.marker : 'circle';
     for (const value of [legend.min, (legend.min + legend.max) / 2, legend.max]) {
       const figure = el('figure');
-      const dot = el('i');
-      const d = Math.max(3, radiusFor(value, legend, ctx.markerScale())) * 2;
+      const dot = el('i', `marker-${marker}`);
+      const d = Math.max(3, radiusFor(value, legend, ctx.markerScale()) * MARKER_SIZE[marker]) * 2;
       dot.style.width = `${d}px`;
       dot.style.height = `${d}px`;
       dot.style.background = withAlpha(t.points, 0.78);

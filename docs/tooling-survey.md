@@ -369,10 +369,11 @@ The languages layer is only one of many. The foundation is built so **new data l
 
 ### D9. 3D globe beside the flat map (2026-11-30)
 
-- **How:** D3's orthographic projection drawn on a canvas (`js/globe.js`), using the same country shapes, shading colours, markers and areas as the flat map. No WebGL or 3D engine is needed for this amount of data.
-- **Switching:** the 2D/3D buttons keep the same place in view at the same ground scale (metres per pixel), measured from the middle of the part of the map the side panels don't cover. `mode=3d` in the link opens the globe, and `view=` follows the globe in flat-map terms, so a link works in either mode.
-- **Interaction:** drag to turn (with a short, capped glide), wheel or pinch to zoom, hover tooltips, click for the country panel or a marker's popup. Search and country links fly the globe there, framing a country's largest piece. On phones the globe centres itself above the country sheet.
-- **Not on the globe (yet):** state/province outlines and the hover outline of a state; they're 2D only.
+- **Engine:** MapLibre GL JS 5.24 (BSD licence, WebGL) in its globe projection, served as a WebJar and loaded only the first time someone opens 3D (~1 MB). A first version drew the globe with D3 on a canvas; it could only afford the coarse 1:110m shapes, so it was replaced. Others considered: CesiumJS (much heavier, built for 3D terrain) and ol-cesium (OpenLayers' bridge to Cesium, which doesn't carry OpenLayers' own click and hover handling into 3D).
+- **Same detail and features as 2D:** the 1:50m countries and the states/provinces, cut into tiles on the fly so only what's in view is drawn at the detail the zoom needs. Shading, markers, areas, lines, hover tooltips, popups that follow their marker, state hover and click, the picked-place highlight, the search pin, the base-map switches and both themes all work on the globe.
+- **Framing and switching:** search and country clicks run the flat map's own fit (same padding and zoom limits) on the hidden flat map, then fly the globe to the same place and ground scale (metres per pixel). The 2D/3D buttons do the same in either direction, so `view=` in the link always describes the view in flat-map terms. On phones the globe centres itself above the country sheet.
+- **Borders on the globe** are lines from the country shapes minus the edges that only exist because a flat file cuts the world: along the 180th meridian (Russia, Fiji, Antarctica) and Antarctica's run down to the South Pole. Drawn as outlines, those showed a ring round the pole and seams across the land.
+- **Hover speed:** hover outlines use per-feature state rather than filters (changing a filter makes MapLibre re-cut a whole source, the 5 MB of states included, on every mouse move), and what's under the mouse is looked up once per frame.
 
 ### D10. States, provinces and a place search (2026-11-30)
 
@@ -383,3 +384,126 @@ The languages layer is only one of many. The foundation is built so **new data l
 
 - **Loading the page doesn't collect anything.** Collection runs on the server's schedule: news every 15 minutes, earthquakes fetched from USGS at most every 10 minutes, exchange rates every 6 hours. Each page load reads what's already collected.
 - **Update button:** collects the latest news (RSS + the newest GDELT file), earthquakes and exchange rates right away (`POST /api/refresh`). It has **one 15-minute cooldown for the whole site**, not per visitor, so it can't be used to hammer the sources. The panel shows when data was last collected and when the button unlocks (`GET /api/status`).
+
+### D12. Country card: flags, capitals, narrowed news, and number keys (2026-11-30)
+
+- **Flags** (from Wikidata, see `scripts/PrepareMapData.java flags` and `/api/flags/{id}`): the country's beside its name, and for a picked place the flags from its region down to it, e.g. France > Île-de-France > Paris. Every flag that stands for a place on the map can be clicked to select it; the country's flag goes back to the whole country.
+- **Capital:** from the search index (Natural Earth's capital cities), shown under the country's name with its flag and clickable like a flag.
+- **Reading order:** static facts first (capital, leaders, then the sections of the layers that are switched on, then the others) and the news last.
+- **Narrowed news:** with a state, region or city picked, the news lists only the country's stories that mention it as a whole word in the headline or summary (`GET /api/countries/{iso}?place=Paris`, with and without accents). Clicking the country's flag, "Show all news for France", or switching off "States, provinces & regions" in the layer panel goes back to the whole country's news.
+- **Number keys show a layer while held:** 1 the states, provinces and regions (off by default), 2 News impact, 3 Major earthquakes, then the other layers in panel order. Letting go puts everything back, including a shading layer the held one replaced. **Shift + the number** switches the layer on or off for good, like its box in the layer panel. Shift is read from the physical key, since Shift+1 arrives as "!" on a US keyboard. The layer panel shows each key.
+- **Flat-map hover speed:** states and countries under the mouse are found through the base map's spatial index instead of OpenLayers' pixel hit test (that took ~70 ms per mouse move across 4,400 states), and states are drawn as a cached image. Measured with a 150-frame sweep across Africa and South America: median frame 75 ms → 12.5 ms, worst 408 ms → 42 ms.
+
+### D13. Time zones and historical borders (2026-11-30)
+
+- **Time zones** are a base-map switch (key 0): Natural Earth's 119 zones (`data/timezones.json`, built by
+  `scripts/PrepareMapData.java timezones`), every other zone faintly tinted, with dashed edges. Hover adds
+  "🕒 09:32 standard time · UTC−05:00" to the country or state under the mouse; over open sea it names the
+  zone and example places. Only standard time is shown, because Natural Earth's zone names don't fit their
+  shapes (the UTC−5 zone is tagged New York but also holds Colombia and Peru, which don't shift).
+- **Historical borders** come from CShapes 2.0 (Schvitz et al. 2022, ETH Zürich): 708 versions of every
+  state's and dependent territory's borders, 1886–2019, each with the days it was in force
+  (`data/borders-history.json`, 4.9 MB, simplified to ~3 km, built by `PrepareMapData.java history`). When
+  the timeline is on a past year up to 2019, the map draws the borders of 1 January that year (CShapes' own
+  convention) in place of today's lines. Monthly positions and 2020 on use today's borders. The file only
+  loads the first time the timeline goes into the past.
+- **What stays on today's countries:** the country shapes under the lines, selection, the country card and
+  data shading. Hover says what the place was then ("In 1950: German Democratic Republic"). Turning
+  country borders on also keeps the timeline usable on its own.
+- **Licence:** CShapes is CC BY-NC-SA 4.0 (non-commercial, share-alike). The credit line names it whenever
+  past borders are shown. If the site ever becomes commercial, this data has to be replaced.
+
+### D14. Population (2026-11-30)
+
+- **Source:** the World Bank's World Development Indicators, "Population, total" (SP.POP.TOTL, CC BY 4.0, no
+  key): every country, every year from 1960. `scripts/PrepareMapData.java population` fetches it once and
+  bundles it (`src/main/resources/data/population.json`, 119 KB), like the other reference data, so the app
+  needs no network for it and tests stay offline. Re-run the step yearly.
+- **Layer:** country shading on the full timeline, logarithmic (a few thousand to 1.4 billion). Before 1960 it
+  shows nothing; the present, the last 12 months and years not yet published show the newest year (2025 at
+  the time of writing), and the labels always name the year used. The panel lists the world total and the
+  ten most populous countries.
+- **Country card:** the chosen year (when in the past), the latest figure, 1960, the change since 1960
+  ("+45%", or "×3.4" once it has more than doubled) and the share of the world.
+- **Gaps:** Taiwan isn't in World Bank data, so it stays unshaded. The data is by today's countries, so in
+  past years it is shaded on today's shapes under that year's border lines.
+- Legends now write big counts briefly (93K, 10M, 1.1B) for any layer.
+
+### D15. Volcanoes, tropical storms and fires (2026-11-30)
+
+All three sit in "Hazards" next to Major earthquakes and follow the same time rules: a year or month on the
+timeline shows what was going on then, and "now" means the last 12 months (fires: the last 7 days).
+
+- **Volcanic eruptions** (points drawn as triangles): the Smithsonian Global Volcanism Program's Volcanoes of
+  the World (4,369 confirmed eruptions since 1880, plus older ones still going after 1900), bundled as
+  `src/main/resources/data/eruptions.json`. The service answers at most 5,000 rows, so the script fetches
+  it in date ranges. Unknown months and days widen to the start or end of the year. Eruptions marked
+  continuing (end date ">") count as going on today. Sized by the Volcanic Explosivity Index; the country
+  card lists that country's eruptions. **Terms: non-commercial use with credit**, the same constraint as
+  CShapes.
+- **Tropical storms** (lines): NOAA's IBTrACS v04r01 (public domain). The script streams the 333 MB archive
+  and keeps each storm's six-hourly fixes since 1900 (11,670 storms, 2.8 MB). It keeps "main" tracks and the
+  "PROVISIONAL"/"US-PROVISIONAL" ones NOAA uses for recent storms; "_spur" branches are dropped. The app adds
+  the newest storms from the 12 MB "last 3 years" file at most every 12 hours. Tracks are split at the 180th
+  meridian. Line width follows peak wind, and labels name the kind by basin (hurricane, typhoon, cyclone) and
+  the Saffir-Simpson category. Each storm links to its IBTrACS page.
+- **Active fires** (points drawn as squares): NASA FIRMS' open MODIS file for the last 7 days (no key).
+  Detections under 50% confidence are dropped, and the rest are grouped into 1° squares: ~57,000
+  detections become ~2,800 points. The size scale tops out at the 95th percentile so a few huge squares
+  don't flatten the rest. MODIS sees all fires, wildfires and farm or land-clearing burns alike, hence the
+  title. Present day only: history needs FIRMS' archive (an account) or GWIS statistics.
+- **Shapes:** point layers share one colour, so a feature's `marker` property picks its shape (circle,
+  triangle, square). On the flat map these are OpenLayers RegularShapes. On the globe, triangles and squares
+  are images drawn at runtime and scaled per feature, since MapLibre's circle layer can't draw other shapes.
+- **Keys** follow a fixed list (News 2, earthquakes 3, volcanoes 4, storms 5, fires 6, currency areas 7,
+  currency value 8, languages 9, population "-") so a new layer never renumbers the existing ones. "-" and
+  "=" extend the number row.
+
+### D16. Picking states of the past, with their history (2026-11-30)
+
+- **Selection follows the borders on screen.** On a year up to 2019, hover and click pick that year's states
+  (CShapes), outlined in that year's shape, on the flat map and the globe. Selection is kept in the link as
+  `past=<CShapes state code>` and survives timeline moves while the state exists (in that year's borders).
+  Moving to today turns it into the country that holds its capital today; otherwise it is cleared. Search
+  picks the state a place belonged to that year.
+- **Names by period:** CShapes keeps one name per state code ("Russia (Soviet Union)" for 1886–1991), so a
+  curated list in `PrepareMapData.java` (`HISTORICAL_STATES`, ~20 states) names the main periods (Russian
+  Empire, Russian SFSR, Soviet Union, Russia; German Empire, Weimar Republic, Nazi Germany; Ottoman Empire;
+  Qing dynasty; Empire of Japan; British Raj...). Their Wikidata ids are looked up from the Wikipedia titles.
+  Each state also gets a successor: today's country holding its most recent capital.
+- **The card** shows:
+  - the name for the period;
+  - when these borders were in force, and the capital;
+  - the first sentences of its English Wikipedia article (`GET /api/summary/{wikidataId}`, fetched once and
+    cached, like the flags);
+  - notable events of that year;
+  - "Today this land is", today's countries with their share of its land, worked out by sampling points on
+    the map;
+  - today's country's data for that year, when the two are essentially the same country (each covers at
+    least 85% of the other, e.g. France in 1956).
+- **Events** (`static/data/history-events.json`, ~760, from `PrepareMapData.java events`):
+  - What's included: Wikidata items of chosen types from 1886–2019, with articles in at least 10
+    Wikipedias. The types are war, civil war, proxy war, war of independence, revolution, rebellion, coup,
+    annexation, occupation, invasion, military expedition, independence (declaration, referendum,
+    secession), peace treaty, armistice, constitution and genocide.
+  - How they match a state: by its Wikidata id or by today's countries on its land. Participants without a
+    country code are followed to one through their own country or what replaced them.
+  - What a year shows: events that started that year, plus wars and occupations still going on.
+- **Limits:** CShapes has no colony flag, so a colony reads as its later country (Algeria in 1956, with
+  today's introduction). Wikidata classifies events unevenly, so some well-known ones are missing (the
+  Prague Spring isn't typed as any of the above).
+
+### D17. Card sections tied to the map, and time zones in the card (2026-11-30)
+
+- **Highlight:** a card section whose layer is switched on gets a light accent tint, a thin accent edge and an
+  "On the map" tag, so it's clear which numbers the map is drawing. Sections come from the layer that
+  provides them: the currency list belongs to Currency areas, not Currency value.
+- **Time zones in the card**, from Natural Earth's zones (standard time only, as on the map):
+  - a city or feature: the zone at its point;
+  - a state, region or grouping (Scotland): every zone its shape spans;
+  - a country (and a past state): its zone, or its range when it spans several ("UTC−10:00 to UTC−05:00 ·
+    6 zones"). France's range includes its overseas departments.
+  - How zones are found: every piece of the shape counts its middle, so islands aren't missed; big pieces
+    are also sampled on a 12×12 grid. Zones under 3% of the samples are dropped as outline artefacts, so a
+    sliver like El Paso's Mountain Time in Texas doesn't show.
+  - The time-zone line is highlighted while the Time zones switch is on.

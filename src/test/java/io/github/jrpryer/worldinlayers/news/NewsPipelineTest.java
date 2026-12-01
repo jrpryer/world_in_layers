@@ -89,4 +89,28 @@ class NewsPipelineTest {
 		assertThat(layer.countrySection("FR", measure("global"))).hasValueSatisfying(section ->
 				assertThat(section.rows().get(0).label()).startsWith("No stories collected"));
 	}
+
+	@Test
+	void withAPlacePickedThePanelOnlyListsStoriesThatMentionIt() {
+		Instant now = Instant.now();
+		ingestion.store(List.of(
+				rss("https://t.example/m", "Floods in Mombasa close the port", "Kenya's coast is hit.", null, now.minus(1, ChronoUnit.HOURS)),
+				rss("https://t.example/n", "Kenyan parliament debates the budget", null, null, now.minus(2, ChronoUnit.HOURS)),
+				rss("https://t.example/s", "Kenyan ferry resumes", "Service from Mombasa island restarts.", null, now.minus(3, ChronoUnit.HOURS)),
+				rss("https://t.example/x", "Kenyan Mombasans? No: Kenyan Mombasaville fair", null, null, now.minus(4, ChronoUnit.HOURS))));
+
+		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Mombasa")))).hasValueSatisfying(section -> {
+			assertThat(section.title()).isEqualTo("News mentioning Mombasa in the last 72 hours");
+			// headline or summary, whole words only
+			assertThat(section.rows()).extracting(r -> r.url()).containsExactly("https://t.example/m", "https://t.example/s");
+		});
+		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Kisumu")))).hasValueSatisfying(section ->
+				assertThat(section.rows()).singleElement().satisfies(r -> assertThat(r.label()).startsWith("No stories mentioning Kisumu")));
+		// characters that mean something in a regular expression are taken literally
+		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Mombasa (")))).hasValueSatisfying(section ->
+				assertThat(section.rows()).singleElement().satisfies(r -> assertThat(r.label()).startsWith("No stories mentioning")));
+		// back to the whole country: every story
+		assertThat(layer.countrySection("KE", measure("global"))).hasValueSatisfying(section ->
+				assertThat(section.rows()).hasSize(4));
+	}
 }

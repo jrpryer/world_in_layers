@@ -109,6 +109,11 @@ public record FeatureCollection(String type, List<Feature> features, Legend lege
 			return new Geometry("LineString", List.copyOf(lonLatPairs));
 		}
 
+		/** Several lines that form one feature, e.g. a storm track split where it crosses the 180° meridian. */
+		public static Geometry multiLine(List<List<List<Double>>> lines) {
+			return new Geometry("MultiLineString", List.copyOf(lines));
+		}
+
 		/**
 		 * A shape for an AREAS layer: an outer ring of {@code [longitude, latitude]} pairs, then any holes.
 		 * Each ring must end where it starts. Shapes that cross the 180° meridian should be split there.

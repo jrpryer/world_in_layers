@@ -32,20 +32,36 @@ function checkbox(checked) {
   return input;
 }
 
-export function createLayerPanel(root, { descriptors, state, onToggle, onOption, onBase }) {
+/** A small key badge: "hold 2 to show this layer, Shift + 2 to switch it on or off". */
+function keyHint(key, what) {
+  if (!key) {
+    return [];
+  }
+  const kbd = el('kbd', 'key-hint', key);
+  kbd.title = `Hold ${key} to show ${what} for as long as the key is down. Shift + ${key} switches it on or off.`;
+  return [kbd];
+}
+
+/**
+ * @param keys number keys that show a layer while held: { base: { subdivisions: '1' }, layers: { 'news-impact': '2' } }
+ */
+export function createLayerPanel(root, { descriptors, state, onToggle, onOption, onBase, keys = { base: {}, layers: {} } }) {
   const rows = new Map();
+  const baseInputs = new Map();
   root.replaceChildren();
 
   const base = el('section', 'layer-group');
   base.append(el('h3', null, 'Base map'));
-  for (const [id, label] of [['borders', 'Country borders'], ['subdivisions', 'States, provinces & regions'], ['grid', 'Latitude & longitude grid']]) {
+  for (const [id, label] of [['borders', 'Country borders'], ['subdivisions', 'States, provinces & regions'],
+    ['timezones', 'Time zones'], ['grid', 'Latitude & longitude grid']]) {
     const wrap = el('div', 'layer');
     const row = el('label', 'layer-row');
     const input = checkbox(state.base.has(id));
     input.addEventListener('change', () => onBase(id, input.checked));
-    row.append(input, el('span', 'layer-title', label));
+    row.append(input, el('span', 'layer-title', label), ...keyHint(keys.base[id], label.toLowerCase()));
     wrap.append(row);
     base.append(wrap);
+    baseInputs.set(id, input);
   }
   root.append(base);
 
@@ -70,7 +86,7 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
     const input = checkbox(state.layers.has(d.id));
     const badge = el('span', 'badge', TIME_BADGE[d.time] || d.time);
     badge.title = TIME_HELP[d.time] || '';
-    row.append(input, el('span', 'layer-title', d.title), badge);
+    row.append(input, el('span', 'layer-title', d.title), ...keyHint(keys.layers[d.id], d.title), badge);
     row.title = d.description;
 
     const body = el('div', 'layer-body');
@@ -147,6 +163,13 @@ export function createLayerPanel(root, { descriptors, state, onToggle, onOption,
 
   return {
     setChecked: setOn,
+    /** Ticks or unticks a base-map switch (e.g. while its number key is held). */
+    setBaseChecked(id, on) {
+      const input = baseInputs.get(id);
+      if (input) {
+        input.checked = on;
+      }
+    },
     setStatus(id, { text = '', error = false } = {}) {
       const r = rows.get(id);
       r.status.textContent = text;

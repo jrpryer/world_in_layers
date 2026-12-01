@@ -85,11 +85,18 @@
 			<artifactId>proj4</artifactId>
 			<version>2.19.3</version>
 		</dependency>
-		<!-- D3 draws the 3D globe (orthographic projection on a canvas) -->
+		<!-- MapLibre GL JS draws the 3D globe (WebGL, globe projection); BSD-3-Clause -->
 		<dependency>
 			<groupId>org.webjars.npm</groupId>
-			<artifactId>d3</artifactId>
-			<version>7.9.0</version>
+			<artifactId>maplibre-gl</artifactId>
+			<version>5.24.0</version>
+			<!-- dist/maplibre-gl.js bundles everything it needs; the npm sub-packages clash on version ranges -->
+			<exclusions>
+				<exclusion>
+					<groupId>*</groupId>
+					<artifactId>*</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 		<dependency>
 			<groupId>org.webjars</groupId>

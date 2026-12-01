@@ -38,7 +38,10 @@ export function createBasemap(getTheme) {
   let selectedCode = null;
   let hoveredCode = null;
   let hoveredSubdivision = null;
+  let hoveredPast = null; // a state of the shown past year under the mouse (CShapes feature)
+  let selectedPast = null;
   let selectedPlaces = [];
+  let historyActive = false; // the timeline is in the past: that year's borders replace today's lines
   let countryStyles = new Map();
   let fixed = buildFixedStyles(getTheme());
 
@@ -63,6 +66,15 @@ export function createBasemap(getTheme) {
         fill: new ol.style.Fill({ color: withAlpha(t.select, 0.28) }),
         stroke: new ol.style.Stroke({ color: withAlpha(t.select, 0.5), width: 0.6 }),
       }),
+      // time zones: every other zone faintly tinted so the bands read, with dashed edges
+      zoneTinted: new ol.style.Style({
+        fill: new ol.style.Fill({ color: withAlpha(t.select, 0.07) }),
+        stroke: new ol.style.Stroke({ color: withAlpha(t.select, 0.35), width: 0.8, lineDash: [4, 4] }),
+      }),
+      zonePlain: new ol.style.Style({
+        stroke: new ol.style.Stroke({ color: withAlpha(t.select, 0.35), width: 0.8, lineDash: [4, 4] }),
+      }),
+      history: new ol.style.Style({ stroke: new ol.style.Stroke({ color: t.border, width: 0.9 }) }),
     };
   }
 
@@ -93,13 +105,15 @@ export function createBasemap(getTheme) {
         fill = shading.colorFor(props.value);
       }
     }
-    const key = `${fill}|${bordersVisible}`;
+    // today's borders are drawn unless they're switched off or the timeline shows another year's
+    const lines = bordersVisible && !historyActive;
+    const key = `${fill}|${lines}`;
     let style = countryStyles.get(key);
     if (!style) {
       style = new ol.style.Style({
         fill: new ol.style.Fill({ color: fill }),
         // With borders hidden, a stroke in the fill colour still hides hairline seams between neighbours.
-        stroke: new ol.style.Stroke({ color: bordersVisible ? t.border : fill, width: bordersVisible ? 0.75 : 0.5 }),
+        stroke: new ol.style.Stroke({ color: lines ? t.border : fill, width: lines ? 0.75 : 0.5 }),
       });
       countryStyles.set(key, style);
     }
@@ -135,16 +149,34 @@ export function createBasemap(getTheme) {
     style: () => fixed.edge,
     zIndex: 3,
   });
-  // ~4,400 outlines: redrawn when movement stops rather than on every frame, to keep panning smooth
-  const subdivisions = new ol.layer.Vector({
-    updateWhileAnimating: false,
-    updateWhileInteracting: false,
+  // ~4,400 outlines, drawn once into an image that is reused until the view moves: as an ordinary vector
+  // layer they were all redrawn whenever anything changed, e.g. the hover outline on every mouse move
+  const subdivisions = new ol.layer.VectorImage({
+    imageRatio: 1.5, // a margin round the screen, so short pans don't show a blank edge before the redraw
     source: subdivisionSource,
     style: () => fixed.subdivision,
     zIndex: 4,
     visible: false,
     properties: { hit: 'subdivision' },
   });
+  // time zones and a past year's borders: drawn once into an image that's reused until the view moves
+  const timezoneSource = new ol.source.Vector();
+  const timezones = new ol.layer.VectorImage({
+    imageRatio: 1.5,
+    source: timezoneSource,
+    style: (f) => (Math.floor(f.get('zone')) % 2 !== 0 ? fixed.zoneTinted : fixed.zonePlain),
+    zIndex: 3.5,
+    visible: false,
+  });
+  const historySource = new ol.source.Vector();
+  const history = new ol.layer.VectorImage({
+    imageRatio: 1.5,
+    source: historySource,
+    style: () => fixed.history,
+    zIndex: 2.5,
+    visible: false,
+  });
+
   const highlight = new ol.layer.Vector({
     ...LIVE,
     source: highlightSource,
@@ -165,6 +197,9 @@ export function createBasemap(getTheme) {
     if (hoveredSubdivision) {
       add(hoveredSubdivision.getGeometry(), 'hover');
     }
+    else if (hoveredPast && hoveredPast !== selectedPast) {
+      add(hoveredPast.getGeometry(), 'hover');
+    }
     else if (hoveredCode && hoveredCode !== selectedCode && byCode.has(hoveredCode)) {
       add(byCode.get(hoveredCode).getGeometry(), 'hover');
     }
@@ -172,9 +207,42 @@ export function createBasemap(getTheme) {
       // with a place chosen inside the country, the country's own outline steps back
       add(byCode.get(selectedCode).getGeometry(), selectedPlaces.length ? 'hover' : 'selected');
     }
+    if (selectedPast) {
+      add(selectedPast.getGeometry(), selectedPlaces.length ? 'hover' : 'selected');
+    }
     for (const place of selectedPlaces) {
       add(place.getGeometry(), 'place');
     }
+  }
+
+  /** The largest piece of a shape (the US without Alaska), for framing it. */
+  function mainPiece(geometry) {
+    return geometry.getType() === 'MultiPolygon' ? geometry.getPolygons().reduce((a, b) => (b.getArea() > a.getArea() ? b : a)) : geometry;
+  }
+
+  /**
+   * How a shape divides among today's countries, from a grid of sample points over it: [{ feature, share }]
+   * with the biggest share first. A few hundred point lookups, quick enough to run on a click.
+   */
+  function todaysCountriesIn(geometry, samplesPerSide = 40) {
+    const [minX, minY, maxX, maxY] = geometry.getExtent();
+    const counts = new Map();
+    let inside = 0;
+    for (let i = 0; i < samplesPerSide; i++) {
+      for (let j = 0; j < samplesPerSide; j++) {
+        const point = [minX + ((i + 0.5) * (maxX - minX)) / samplesPerSide, minY + ((j + 0.5) * (maxY - minY)) / samplesPerSide];
+        if (!geometry.intersectsCoordinate(point)) {
+          continue;
+        }
+        inside++;
+        const country = lowSource.getFeaturesAtCoordinate(point)[0];
+        if (country) {
+          counts.set(country, (counts.get(country) || 0) + 1);
+        }
+      }
+    }
+    return [...counts.entries()].map(([feature, n]) => ({ feature, share: n / Math.max(1, inside) }))
+      .sort((a, b) => b.share - a.share);
   }
 
   function repaintCountries() {
@@ -185,7 +253,17 @@ export function createBasemap(getTheme) {
   let resolveDetail;
   const detailReady = new Promise((resolve) => { resolveDetail = resolve; });
   let subdivisionsLoading = null;
-  let worldGeoJson = null; // the raw 1:110m countries in longitude/latitude, for the 3D globe
+  let timezonesLoading = null;
+
+  function loadTimezones() {
+    timezonesLoading = timezonesLoading || getJson('/data/timezones.json').then((data) => {
+      timezoneSource.addFeatures(format.readFeatures(data));
+    }).catch((err) => {
+      timezonesLoading = null;
+      throw err;
+    });
+    return timezonesLoading;
+  }
 
   function loadSubdivisions() {
     if (!subdivisionsLoading) {
@@ -200,13 +278,12 @@ export function createBasemap(getTheme) {
   }
 
   return {
-    layers: [ocean, graticule, low, high, edge, subdivisions, highlight, pin],
+    layers: [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, pin],
     detailReady,
 
     /** Loads the world-view shapes (awaited) and starts loading the detailed ones in the background. */
     async load() {
       const world = await getJson('/data/countries-110m.json');
-      worldGeoJson = world;
       lowSource.addFeatures(format.readFeatures(world));
       index(lowSource);
       getJson('/data/countries-50m.json')
@@ -220,8 +297,6 @@ export function createBasemap(getTheme) {
     },
 
     feature: (code) => byCode.get(code),
-    /** The world-view country shapes as plain GeoJSON (longitude/latitude), for the globe. */
-    worldGeoJson: () => worldGeoJson,
 
     /** The country feature for an ISO code (most country codes are ISO codes; a few places have none). */
     countryForIso(iso) {
@@ -243,8 +318,138 @@ export function createBasemap(getTheme) {
 
     setBordersVisible(visible) {
       bordersVisible = visible;
+      history.setVisible(visible && historyActive);
       repaintCountries();
     },
+
+    /**
+     * Draws a past year's borders instead of today's (plain GeoJSON features in longitude/latitude, as in
+     * data/borders-history.json), or today's again with null. Countries keep today's shapes underneath, so
+     * selection and shading still work by today's country.
+     */
+    setHistory(features) {
+      historySource.clear(true);
+      historyActive = Boolean(features);
+      if (features) {
+        historySource.addFeatures(format.readFeatures({ type: 'FeatureCollection', features }));
+      }
+      history.setVisible(bordersVisible && historyActive);
+      countryStyles = new Map();
+      repaintCountries();
+    },
+    /** The state of the shown past year at a map coordinate (e.g. under the mouse), if any. */
+    historyAtCoordinate: (coordinate) => (historyActive && coordinate ? historySource.getFeaturesAtCoordinate(coordinate)[0] || null : null),
+    /** The shown year's version of a state, by CShapes' state code (gwcode). */
+    historyFeatureByState: (gwcode) => historySource.getFeatures().find((f) => f.get('gwcode') === gwcode) || null,
+    /** The shown year's state with this version key ("365:1946-01-01"), e.g. one picked on the globe. */
+    historyFeatureByKey: (key) => historySource.getFeatures().find((f) => f.get('key') === key) || null,
+    setHoveredPast(feature) {
+      if (feature !== hoveredPast) {
+        hoveredPast = feature;
+        hoveredCode = null;
+        hoveredSubdivision = null;
+        updateHighlight();
+      }
+    },
+    setSelectedPast(feature) {
+      selectedPast = feature;
+      updateHighlight();
+    },
+    /**
+     * Today's countries covering a past state: [{ feature, share }], biggest share first, plus whether one of
+     * them is essentially the same country (each covers at least 85% of the other), e.g. France in 1950.
+     */
+    todaysCountriesFor(pastFeature) {
+      const parts = todaysCountriesIn(pastFeature.getGeometry());
+      const top = parts[0];
+      let same = null;
+      if (top && top.share >= 0.85) {
+        // the reverse check: how much of today's country (its main piece) lies inside the past state
+        const today = mainPiece(top.feature.getGeometry());
+        const [minX, minY, maxX, maxY] = today.getExtent();
+        let insidePast = 0;
+        let total = 0;
+        for (let i = 0; i < 25; i++) {
+          for (let j = 0; j < 25; j++) {
+            const point = [minX + ((i + 0.5) * (maxX - minX)) / 25, minY + ((j + 0.5) * (maxY - minY)) / 25];
+            if (today.intersectsCoordinate(point)) {
+              total++;
+              if (pastFeature.getGeometry().intersectsCoordinate(point)) {
+                insidePast++;
+              }
+            }
+          }
+        }
+        if (total && insidePast / total >= 0.85) {
+          same = top.feature;
+        }
+      }
+      return { parts: parts.filter((p) => p.share >= 0.02), same };
+    },
+    /** Zooms to a past state's largest piece, like fitCountry. */
+    fitPast(view, pastFeature, padding, { animate = true } = {}) {
+      view.fit(mainPiece(pastFeature.getGeometry()).getExtent(), { padding, maxZoom: 5, ...(animate ? { duration: 700 } : {}) });
+    },
+
+    /** Shows or hides the time zones; loads them the first time. */
+    /**
+     * The time zones shapes span (a country, a state, or a group of states such as Scotland): [{ zone, label,
+     * share }], biggest share first, with zone the standard offset in hours. Each piece's own middle always
+     * counts, so small islands aren't missed; big pieces are also sampled on a grid. A zone touched only by a
+     * few grid points along an edge (under 3%) is dropped as an artefact of the simplified outlines.
+     * Loads the zones if they aren't yet.
+     */
+    async timezonesIn(geometries) {
+      await loadTimezones();
+      const counts = new Map();
+      const anchors = new Set();
+      const labels = new Map();
+      let total = 0;
+      const count = (point, anchor) => {
+        const zone = timezoneSource.getFeaturesAtCoordinate(point)[0];
+        if (zone) {
+          counts.set(zone.get('zone'), (counts.get(zone.get('zone')) || 0) + 1);
+          labels.set(zone.get('zone'), zone.get('label'));
+          if (anchor) {
+            anchors.add(zone.get('zone'));
+          }
+        }
+        total++;
+      };
+      for (const geometry of geometries) {
+        const polygons = geometry.getType() === 'MultiPolygon' ? geometry.getPolygons() : [geometry];
+        for (const polygon of polygons) {
+          count(polygon.getInteriorPoint().getCoordinates().slice(0, 2), true);
+          if (polygon.getArea() > 2e10) { // bigger than about 140 km across
+            const [minX, minY, maxX, maxY] = polygon.getExtent();
+            for (let i = 0; i < 12; i++) {
+              for (let j = 0; j < 12; j++) {
+                const point = [minX + ((i + 0.5) * (maxX - minX)) / 12, minY + ((j + 0.5) * (maxY - minY)) / 12];
+                if (polygon.intersectsCoordinate(point)) {
+                  count(point, false);
+                }
+              }
+            }
+          }
+        }
+      }
+      return [...counts.entries()]
+        .map(([zone, n]) => ({ zone, label: labels.get(zone), share: n / Math.max(1, total) }))
+        .filter((z) => anchors.has(z.zone) || z.share >= 0.03)
+        .sort((a, b) => b.share - a.share);
+    },
+    /** The time zone at a [lon, lat] point (loads the zones if needed). */
+    async timezoneAt(lonLat) {
+      await loadTimezones();
+      return timezoneSource.getFeaturesAtCoordinate(ol.proj.fromLonLat(lonLat, EQUAL_EARTH))[0] || null;
+    },
+
+    setTimezonesVisible(visible) {
+      timezones.setVisible(visible);
+      return visible ? loadTimezones() : Promise.resolve();
+    },
+    /** The time zone at a map coordinate, once they're loaded. */
+    timezoneAtCoordinate: (coordinate) => (coordinate ? timezoneSource.getFeaturesAtCoordinate(coordinate)[0] || null : null),
     setGraticuleVisible(visible) {
       graticule.setVisible(visible);
     },
@@ -256,6 +461,18 @@ export function createBasemap(getTheme) {
     },
     loadSubdivisions,
     subdivision: (code) => subdivisionByCode.get(code),
+    /** The state or province under a [lon, lat] point, once they're loaded. */
+    subdivisionAt: (lonLat) => subdivisionSource.getFeaturesAtCoordinate(ol.proj.fromLonLat(lonLat, EQUAL_EARTH))[0] || null,
+    /** The same for a map coordinate (Equal Earth metres), e.g. under the mouse. */
+    subdivisionAtCoordinate: (coordinate) => (coordinate ? subdivisionSource.getFeaturesAtCoordinate(coordinate)[0] || null : null),
+    /** The country at a map coordinate, in whichever detail is drawn at this resolution (metres per pixel). */
+    countryAtCoordinate(coordinate, resolution) {
+      if (!coordinate) {
+        return null;
+      }
+      const detailed = resolution < DETAIL_RESOLUTION && highSource.getFeatures().length > 0;
+      return (detailed ? highSource : lowSource).getFeaturesAtCoordinate(coordinate)[0] || null;
+    },
     /** Every subdivision in a group such as "GB|Scotland" or "ES|Canary Islands". */
     subdivisionGroup(key) {
       const [iso, name] = key.split('|');
@@ -264,9 +481,10 @@ export function createBasemap(getTheme) {
     },
 
     setHovered(code) {
-      if (code !== hoveredCode || hoveredSubdivision) {
+      if (code !== hoveredCode || hoveredSubdivision || hoveredPast) {
         hoveredCode = code;
         hoveredSubdivision = null;
+        hoveredPast = null;
         updateHighlight();
       }
     },
@@ -274,6 +492,7 @@ export function createBasemap(getTheme) {
       if (feature !== hoveredSubdivision) {
         hoveredSubdivision = feature;
         hoveredCode = null;
+        hoveredPast = null;
         updateHighlight();
       }
     },
@@ -286,6 +505,8 @@ export function createBasemap(getTheme) {
       selectedPlaces = features || [];
       updateHighlight();
     },
+    /** The codes of the chosen states or regions, for the globe. */
+    selectedPlaceCodes: () => selectedPlaces.map((f) => f.get('code')),
 
     /** Drops a labelled pin, e.g. on a city or mountain found with the search box. */
     setPin(lonLat, label) {
@@ -295,8 +516,11 @@ export function createBasemap(getTheme) {
       }
     },
 
-    /** Zooms to a country. For countries in several pieces (e.g. the US with Alaska) it frames the largest. */
-    fitCountry(view, code, padding) {
+    /**
+     * Zooms to a country. For countries in several pieces (e.g. the US with Alaska) it frames the largest.
+     * With animate false it jumps there at once (used to work out the globe's framing on the hidden flat map).
+     */
+    fitCountry(view, code, padding, { animate = true } = {}) {
       const feature = byCode.get(code);
       if (!feature) {
         return;
@@ -306,24 +530,31 @@ export function createBasemap(getTheme) {
         geometry = geometry.getPolygons().reduce((a, b) => (b.getArea() > a.getArea() ? b : a));
       }
       // capped so neighbouring countries stay in view for context
-      view.fit(geometry.getExtent(), { padding, duration: 700, maxZoom: 5 });
+      view.fit(geometry.getExtent(), { padding, maxZoom: 5, ...(animate ? { duration: 700 } : {}) });
     },
 
     /** Zooms to a [west, south, east, north] box in degrees, or to a point when the box is tiny. */
-    fitLonLat(view, bbox, lonLat, padding, maxZoom = 6) {
+    fitLonLat(view, bbox, lonLat, padding, maxZoom = 6, { animate = true } = {}) {
       if (bbox && bbox[2] - bbox[0] > 0.05 && bbox[3] - bbox[1] > 0.05) {
         const extent = ol.proj.transformExtent(bbox, LON_LAT, EQUAL_EARTH, 16);
-        view.fit(extent, { padding, duration: 700, maxZoom });
+        view.fit(extent, { padding, maxZoom, ...(animate ? { duration: 700 } : {}) });
       }
       else {
-        view.animate({ center: ol.proj.fromLonLat(lonLat, EQUAL_EARTH), zoom: Math.max(view.getZoom(), 5), duration: 700 });
+        const target = { center: ol.proj.fromLonLat(lonLat, EQUAL_EARTH), zoom: Math.max(view.getZoom(), 5) };
+        if (animate) {
+          view.animate({ ...target, duration: 700 });
+        }
+        else {
+          view.setCenter(target.center);
+          view.setZoom(target.zoom);
+        }
       }
     },
 
     applyTheme() {
       fixed = buildFixedStyles(getTheme());
       countryStyles = new Map();
-      for (const layer of [ocean, graticule, low, high, edge, subdivisions, highlight, pin]) {
+      for (const layer of [ocean, graticule, low, high, history, edge, timezones, subdivisions, highlight, pin]) {
         layer.changed();
       }
     },

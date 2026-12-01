@@ -13,9 +13,11 @@ import { createLayerPanel } from './layer-panel.js';
 import { createTimeline } from './timeline.js';
 import { createCountryPanel } from './country-panel.js';
 import { readState, writeState } from './state.js';
-import { api } from './api.js';
+import { api, getJson } from './api.js';
 import { createSearch } from './search.js';
 import { createGlobe } from './globe.js';
+import { flagsFor, hasFlag } from './flags.js';
+import { capitalsOf } from './places.js';
 
 const $ = (id) => document.getElementById(id);
 const narrow = () => window.matchMedia('(max-width: 760px)').matches;
@@ -191,7 +193,11 @@ function setOption(d, key, value) {
   afterChange();
 }
 
-function setBase(id, on) {
+/**
+ * @param fromPanel switched in the layer panel (not just held with a number key): switching the states off
+ *        there also steps back from a picked state or city to the whole country
+ */
+function setBase(id, on, fromPanel = false) {
   if (on) {
     state.base.add(id);
   }
@@ -199,7 +205,16 @@ function setBase(id, on) {
     state.base.delete(id);
   }
   applyBase();
+  if (id === 'timezones') {
+    refreshCountry(); // the card's time-zone line is highlighted while they're shown
+  }
+  if (id === 'borders') {
+    updateTimelineAvailability();
+  }
   writeState(state);
+  if (fromPanel && id === 'subdivisions' && !on && currentPlace && state.country) {
+    selectCountry(state.country, { fit: false });
+  }
 }
 
 function applyBase() {
@@ -207,6 +222,9 @@ function applyBase() {
   basemap.setGraticuleVisible(state.base.has('grid'));
   basemap.setSubdivisionsVisible(state.base.has('subdivisions')).catch((err) => {
     console.warn('Subdivisions failed to load', err);
+  });
+  basemap.setTimezonesVisible(state.base.has('timezones')).catch((err) => {
+    console.warn('Time zones failed to load', err);
   });
   globe.render();
 }
@@ -220,11 +238,106 @@ function afterChange() {
 }
 
 function updateAttribution() {
-  const parts = ['Borders: Natural Earth', 'Equal Earth projection'];
+  const parts = [historyDate(state.at)
+    ? 'Borders: CShapes 2.0 (ETH Zürich, CC BY-NC-SA 4.0)' // the shown year's borders
+    : 'Borders: Natural Earth', 'Equal Earth projection'];
   for (const e of active.values()) {
     parts.push(`${e.descriptor.title}: ${e.descriptor.attribution}`);
   }
   $('attribution').textContent = parts.join(' · ');
+}
+
+// ------------------------------------------------------------------ borders of the past
+
+/** The shown year's borders (GeoJSON features from data/borders-history.json), or null for today's. */
+let historyFeatures = null;
+let historyLoading = null;
+/** The whole border history: every version, plus state names by period (regimes) and today's successors. */
+let historyData = null;
+
+/** What a state was called on a date, with its Wikidata id, where the border data names it by period. */
+function regimeFor(gwcode, date) {
+  const periods = historyData?.regimes?.[gwcode];
+  const period = periods?.find(([until]) => date < until);
+  return period ? { title: period[1], qid: period[2] } : null;
+}
+
+/** "Soviet Union" rather than CShapes' "Russia (Soviet Union)", for the year the timeline shows. */
+function pastTitle(get) {
+  return regimeFor(get('gwcode'), historyDate(state.at) || '9999')?.title || get('name');
+}
+const HISTORY_LAST_YEAR = 2019; // CShapes 2.0 runs 1886-2019; later years use today's borders
+
+/**
+ * The date whose borders the map shows for a timeline position: 1 January of a past year (CShapes'
+ * own convention for a year), or null for today's borders (the present, recent months, and 2020 on).
+ */
+function historyDate(at) {
+  return at && /^\d{4}$/.test(at) && Number(at) <= HISTORY_LAST_YEAR ? `${at}-01-01` : null;
+}
+
+/** Shows the borders for the timeline's year: loads the border history the first time it's needed. */
+async function updateHistory() {
+  const date = historyDate(state.at);
+  if (!date) {
+    if (historyFeatures) {
+      historyFeatures = null;
+      basemap.setHistory(null);
+      if (state.past) {
+        // back to today's borders: a picked past state becomes the country that holds it today
+        const iso = historyData?.successors?.[state.past];
+        const today = iso ? basemap.countryForIso(iso) : null;
+        state.past = null;
+        basemap.setSelectedPast(null);
+        if (today) {
+          selectCountry(today.get('code'), { fit: false });
+        }
+        else {
+          clearCountry();
+        }
+      }
+      else {
+        refreshCountry();
+      }
+      globe.render();
+    }
+    updateAttribution();
+    return;
+  }
+  historyLoading = historyLoading || getJson('/data/borders-history.json').catch((err) => {
+    historyLoading = null;
+    throw err;
+  });
+  try {
+    const all = await historyLoading;
+    historyData = all;
+    if (historyDate(state.at) !== date) {
+      return; // the timeline moved on while the file loaded
+    }
+    // a version is in force from its first day to its last day, both included
+    const wasShowingPast = Boolean(historyFeatures);
+    historyFeatures = all.features.filter((f) => f.properties.from <= date && date <= f.properties.to);
+    basemap.setHistory(historyFeatures);
+    if (state.past) {
+      // a past state stays picked while it exists, in whatever borders it had that year
+      const same = basemap.historyFeatureByState(state.past);
+      if (same) {
+        basemap.setSelectedPast(same);
+        refreshCountry();
+      }
+      else {
+        clearCountry();
+      }
+    }
+    else if (!wasShowingPast) {
+      refreshCountry(); // the card says whose borders the map shows; it was drawn before the file arrived
+    }
+    globe.render();
+  }
+  catch (err) {
+    console.warn("Historical borders failed to load; showing today's", err);
+  }
+  updateAttribution();
 }
 
 // ------------------------------------------------------------------ timeline
@@ -236,6 +349,7 @@ function setTime(at) {
   for (const id of active.keys()) {
     refreshLayer(id);
   }
+  updateHistory();
   updateTimelineAvailability();
   writeState(state);
   refreshCountry();
@@ -243,9 +357,10 @@ function setTime(at) {
 
 function updateTimelineAvailability() {
   const withHistory = [...active.values()].filter((e) => e.descriptor.time !== 'PRESENT_ONLY');
-  if (withHistory.length === 0) {
+  // country borders have a history of their own (1886-2019), so they keep the timeline in use too
+  if (withHistory.length === 0 && !state.base.has('borders')) {
     timeline.setEnabled(false);
-    timeline.setNote('Turn on a layer with history, such as Major earthquakes, to use the timeline.');
+    timeline.setNote('Turn on Country borders or a layer with history, such as Major earthquakes, to use the timeline.');
     if (state.at) {
       timeline.setAt(null);
       setTime(null);
@@ -253,12 +368,20 @@ function updateTimelineAvailability() {
     return;
   }
   timeline.setEnabled(true);
-  timeline.setNote(state.at ? "Borders shown are today's; historical borders are planned." : '');
+  const borderDate = historyDate(state.at);
+  timeline.setNote(borderDate ? `Borders as they were on 1 January ${borderDate.slice(0, 4)} (CShapes 2.0).`
+    : state.at ? "Borders shown are today's." : '');
 }
 
 // ------------------------------------------------------------------ country focus
 
-const countryPanel = createCountryPanel($('country-panel'), { onClose: clearCountry });
+const countryPanel = createCountryPanel($('country-panel'), {
+  onClose: clearCountry,
+  // the country's flag (or "Show all news"): back from a picked state or city to the whole country
+  onPickCountry: () => state.country && selectCountry(state.country),
+  // a region's flag or the capital: select that place
+  onPickPlace: (place) => goToPlace(place),
+});
 let countryController = null;
 /** The state, region, city or feature the visitor picked inside the selected country, if any. */
 let currentPlace = null;
@@ -280,6 +403,8 @@ function selectCountry(code, { fit = true, place = null } = {}) {
     return false;
   }
   state.country = code;
+  state.past = null;
+  basemap.setSelectedPast(null);
   currentPlace = place;
   if (!place) {
     basemap.setSelectedPlaces([]);
@@ -288,7 +413,7 @@ function selectCountry(code, { fit = true, place = null } = {}) {
   basemap.setSelected(code);
   if (fit) {
     if (is3d()) {
-      globe.flyToCountry(code);
+      flyGlobeLike(() => basemap.fitCountry(view, code, countryPadding(), { animate: false }));
     }
     else {
       basemap.fitCountry(view, code, countryPadding());
@@ -300,8 +425,37 @@ function selectCountry(code, { fit = true, place = null } = {}) {
   return true;
 }
 
+/**
+ * Picks a state as it was in the year the timeline shows (a CShapes feature), e.g. the Soviet Union in 1956:
+ * outlines its borders of that year and opens its card.
+ */
+function selectPast(feature, { fit = true, place = null } = {}) {
+  state.past = feature.get('gwcode');
+  state.country = null;
+  currentPlace = place;
+  if (!place) {
+    basemap.setSelectedPlaces([]);
+    setPin(null);
+  }
+  basemap.setSelected(null);
+  basemap.setSelectedPast(feature);
+  if (fit) {
+    if (is3d()) {
+      flyGlobeLike(() => basemap.fitPast(view, feature, countryPadding(), { animate: false }));
+    }
+    else {
+      basemap.fitPast(view, feature, countryPadding());
+    }
+  }
+  globe.render();
+  refreshCountry();
+  writeState(state);
+}
+
 function clearCountry() {
   state.country = null;
+  state.past = null;
+  basemap.setSelectedPast(null);
   currentPlace = null;
   basemap.setSelected(null);
   basemap.setSelectedPlaces([]);
@@ -311,15 +465,39 @@ function clearCountry() {
   writeState(state);
 }
 
-/** "Texas · state", "Highland · unitary district in Scotland", "Paris · capital city" */
-function describeSubdivision(f) {
-  const where = [f.get('unit'), f.get('region')].filter(Boolean)[0];
-  return { name: f.get('name'), kind: f.get('type').toLowerCase() + (where ? ` in ${where}` : ''), parent: f.get('country') };
+/**
+ * "Texas · state", "Highland · unitary district in Scotland". {@code get} reads one property of the state
+ * (an OpenLayers feature on the flat map, a plain object on the globe).
+ */
+function describeSubdivision(get) {
+  const where = [get('unit'), get('region')].filter(Boolean)[0];
+  return {
+    name: get('name'), kind: get('type').toLowerCase() + (where ? ` in ${where}` : ''), parent: get('country'),
+    code: get('code'), wikidata: get('wikidata'), subdivision: true, iso: get('iso'), unit: get('unit'), region: get('region'),
+  };
+}
+
+/** Opens a state's country, shades the state, and names it in the panel. */
+function selectSubdivision(get) {
+  const country = basemap.countryForIso(get('iso'));
+  if (!country) {
+    return;
+  }
+  selectCountry(country.get('code'), { fit: false, place: describeSubdivision(get) });
+  setPin(null);
+  basemap.loadSubdivisions().then(() => {
+    basemap.setSelectedPlaces([basemap.subdivision(get('code'))].filter(Boolean));
+    globe.render();
+  });
 }
 
 /** Picked in the search box: zoom there, outline or pin it, and open its country's panel. */
 async function goToPlace(place) {
   hidePopup();
+  if (historyFeatures) {
+    await goToPlaceInThePast(place);
+    return;
+  }
   if (place.kind === 'country' && place.code && basemap.feature(place.code)) {
     selectCountry(place.code);
     return;
@@ -343,7 +521,13 @@ async function goToPlace(place) {
     basemap.setSelectedPlaces([]);
     setPin([place.lon, place.lat], place.name);
   }
-  const context = { name: place.name, kind: place.kind, parent: place.parent };
+  const state = place.rank === 2 ? basemap.subdivision(place.code) : null;
+  const context = {
+    name: place.name, kind: place.kind, parent: place.parent, code: place.code, wikidata: place.wikidata,
+    lonLat: [place.lon, place.lat], subdivision: place.rank === 2,
+    // where a state sits, for its region's flag when Wikidata names none (e.g. Paris -> Île-de-France)
+    iso: place.iso, unit: state?.get('unit'), region: state?.get('region'),
+  };
   if (country) {
     selectCountry(country.get('code'), { fit: false, place: context });
   }
@@ -353,15 +537,203 @@ async function goToPlace(place) {
     basemap.setSelected(null);
     countryPanel.close();
   }
+  const fit = (animate) => basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isSubdivision ? 6 : 5.5, { animate });
   if (is3d()) {
-    globe.flyToBox(place.bbox, [place.lon, place.lat]);
+    flyGlobeLike(() => fit(false));
   }
   else {
-    basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isSubdivision ? 6 : 5.5);
+    fit(true);
   }
 }
 
+/**
+ * On a past year, a searched place selects the state it belonged to that year (Paris in 1942 is in France;
+ * Kyiv in 1960 in the Soviet Union), named in the card. Without one, today's country as usual.
+ */
+async function goToPlaceInThePast(place) {
+  const past = basemap.historyAtCoordinate(ol.proj.fromLonLat([place.lon, place.lat], projection));
+  const isCountry = place.kind === 'country';
+  const fit = (animate) => basemap.fitLonLat(view, place.bbox, [place.lon, place.lat], countryPadding(), isCountry ? 5 : 6, { animate });
+  if (!past) {
+    const saved = historyFeatures;
+    historyFeatures = null; // nothing of that year here: fall back to today's country
+    try {
+      await goToPlace(place);
+    }
+    finally {
+      historyFeatures = saved;
+    }
+    return;
+  }
+  basemap.setSelectedPlaces([]);
+  setPin(isCountry ? null : [place.lon, place.lat], place.name);
+  selectPast(past, { fit: false, place: isCountry ? null : { name: place.name, kind: place.kind, parent: place.parent } });
+  if (is3d()) {
+    flyGlobeLike(() => fit(false));
+  }
+  else {
+    fit(true);
+  }
+}
+
+/** The state or province at a point, for a picked city's regional flags (loads the outlines if needed). */
+async function subdivisionAt(lonLat) {
+  await basemap.loadSubdivisions();
+  const f = basemap.subdivisionAt(lonLat);
+  return f ? {
+    name: f.get('name'), kind: f.get('type').toLowerCase(), wikidata: f.get('wikidata'), code: f.get('code'),
+    iso: f.get('iso'), unit: f.get('unit'), region: f.get('region'),
+  } : null;
+}
+
+/** The country's capital cities for the panel, each with its flag if it has one. */
+async function capitalsWithFlags(iso) {
+  try {
+    const capitals = await capitalsOf(iso);
+    return Promise.all(capitals.map(async (place) => ({ place, flag: (await hasFlag(place.wikidata)) ? place.wikidata : null })));
+  }
+  catch {
+    return []; // the place list didn't load; the panel just goes without
+  }
+}
+
+// ------------------------------------------------------------------ a state of the past
+
+let eventsLoading = null;
+
+/**
+ * Notable events of a year involving a past state: those that started that year, then wars and occupations
+ * still going on. A state matches by its Wikidata id (e.g. the Soviet Union) or by today's countries on its land.
+ */
+async function eventsFor(year, isos, qids) {
+  eventsLoading = eventsLoading || getJson('/data/history-events.json').catch(() => {
+    eventsLoading = null;
+    return { events: [] };
+  });
+  const { events } = await eventsLoading;
+  const y = String(year);
+  return events
+    .filter(([, , kind, start, end, eIsos, eQids]) => (eIsos.some((i) => isos.has(i)) || eQids.some((q) => qids.has(q)))
+      && (start.startsWith(y) || (end && start.slice(0, 4) < y && end.slice(0, 4) >= y && /war|occupation/.test(kind))))
+    .map(([qid, name, kind, start, end]) => ({ qid, name, kind, start, end, ongoing: !start.startsWith(y) }))
+    .sort((a, b) => a.ongoing - b.ongoing || a.start.localeCompare(b.start))
+    .slice(0, 15);
+}
+
+/** The card for the picked past state: its introduction, that year's events, and today's countries on its land. */
+async function refreshPast() {
+  const date = historyDate(state.at);
+  const feature = date ? basemap.historyFeatureByState(state.past) : null;
+  if (!feature) {
+    return;
+  }
+  const get = (k) => feature.get(k);
+  const gwcode = get('gwcode');
+  const regime = regimeFor(gwcode, date);
+  const title = regime?.title || get('name');
+  const successorIso = historyData?.successors?.[gwcode];
+  const successor = successorIso ? basemap.countryForIso(successorIso) : null;
+  const { parts, same } = basemap.todaysCountriesFor(feature);
+  const area = parts.map((part) => ({ code: part.feature.get('code'), name: part.feature.get('name'), iso: part.feature.get('iso'), share: part.share }));
+  const year = Number(date.slice(0, 4));
+  // the introduction: the state of the time if Wikipedia has it, else the same country today, else its successor
+  const qid = regime?.qid || same?.get('wikidata') || successor?.get('wikidata');
+  const summaryIsToday = !regime?.qid && !same && successor ? successor.get('name') : null;
+
+  countryController?.abort();
+  const controller = new AbortController();
+  countryController = controller;
+  countryPanel.showLoading({ code: `past:${get('key')}`, name: title });
+  const options = {};
+  for (const d of descriptors) {
+    if (d.options.length) {
+      options[d.id] = optionValues(d);
+    }
+  }
+  const isos = new Set([successorIso, ...area.filter((a) => a.share >= 0.25).map((a) => a.iso)].filter(Boolean));
+  const qids = new Set([regime?.qid].filter(Boolean));
+  const [summary, events, todayDetail, timeZone] = await Promise.all([
+    qid ? getJson(`/api/summary/${qid}`).catch(() => null) : null,
+    eventsFor(year, isos, qids),
+    same?.get('iso') ? api.country(same.get('iso'), state.at, options, controller.signal).catch(() => null) : null,
+    zonesOf([feature.getGeometry()]),
+  ]);
+  if (controller.signal.aborted || state.past !== gwcode) {
+    return;
+  }
+  countryPanel.showPast(
+    { key: get('key'), title, from: get('from'), to: get('to'), capital: get('capital'), year, summary, summaryIsToday },
+    {
+      events, area, place: currentPlace, timeZone,
+      activeLayers: descriptors.filter((d) => active.has(d.id)).map((d) => d.id),
+      today: same ? { info: { name: same.get('name') }, detail: todayDetail } : null,
+      onPickToday: (code) => selectCountry(code),
+    },
+  );
+}
+
+// ------------------------------------------------------------------ time zones in the card
+
+/** Hours from UTC as "UTC+05:30" / "UTC−05:00" (a true minus sign). */
+function offsetText(hours) {
+  const minutes = Math.round(Math.abs(hours) * 60);
+  return `UTC${hours < 0 ? '−' : '+'}${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+
+/**
+ * The card's time-zone line from the zones a place spans: one zone gives its offset and the standard time
+ * there now; several give the range ("UTC−10:00 to UTC−05:00 · 6 zones"). Null when the zones can't load.
+ * `on` highlights it while the Time zones switch is on.
+ */
+async function zonesOf(geometries) {
+  try {
+    return summariseZones(await basemap.timezonesIn(geometries));
+  }
+  catch {
+    return null;
+  }
+}
+
+function summariseZones(zones) {
+  const offsets = [...new Set(zones.map((z) => z.zone))].sort((a, b) => a - b);
+  if (!offsets.length) {
+    return null;
+  }
+  const on = state.base.has('timezones');
+  if (offsets.length === 1) {
+    return { text: `${offsetText(offsets[0])} · ${standardTime(offsets[0])}`, count: 1, on };
+  }
+  return { text: `${offsetText(offsets[0])} to ${offsetText(offsets.at(-1))} · ${offsets.length} zones`, count: offsets.length, on };
+}
+
+/** The zones of a picked place: a state's or region's whole shape, or a city's or feature's point. */
+async function zonesOfPlace(place) {
+  try {
+    if (place.subdivision || place.code?.startsWith('group:')) {
+      await basemap.loadSubdivisions();
+      const shapes = place.code?.startsWith('group:')
+        ? basemap.subdivisionGroup(place.code.slice('group:'.length))
+        : [basemap.subdivision(place.code)].filter(Boolean);
+      if (shapes.length) {
+        return zonesOf(shapes.map((f) => f.getGeometry()));
+      }
+    }
+    if (place.lonLat) {
+      const zone = await basemap.timezoneAt(place.lonLat);
+      return zone ? summariseZones([{ zone: zone.get('zone') }]) : null;
+    }
+  }
+  catch {
+    // no zone line then
+  }
+  return null;
+}
+
 async function refreshCountry() {
+  if (state.past) {
+    refreshPast();
+    return;
+  }
   if (!state.country) {
     return;
   }
@@ -372,8 +744,11 @@ async function refreshCountry() {
   const info = { code: feature.get('code'), iso: feature.get('iso'), name: feature.get('name'), wikidata: feature.get('wikidata') };
   const atLabel = state.at ? timeline.labelFor(state.at) : null;
   countryController?.abort();
+  const place = currentPlace;
+  // the layers switched on, in the panel's order: their sections come first in the panel
+  const activeLayers = descriptors.filter((d) => active.has(d.id)).map((d) => d.id);
   if (!info.iso) {
-    countryPanel.show(info, null, { atLabel, place: currentPlace });
+    countryPanel.show(info, null, { atLabel, place, activeLayers, flags: await flagsFor(info.wikidata, place, subdivisionAt) });
     return;
   }
   countryPanel.showLoading(info);
@@ -386,9 +761,20 @@ async function refreshCountry() {
         options[d.id] = optionValues(d);
       }
     }
-    const detail = await api.country(info.iso, state.at, options, controller.signal);
+    // with a state, region or city picked, the news narrows to stories that mention it (with or without accents)
+    const placeNames = place ? [...new Set([place.name, place.name.normalize('NFD').replace(/\p{M}+/gu, '')])] : [];
+    const [detail, flags, capitals, timeZone, placeTimeZone] = await Promise.all([
+      api.country(info.iso, state.at, options, controller.signal, placeNames),
+      flagsFor(info.wikidata, place, subdivisionAt),
+      capitalsWithFlags(info.iso),
+      zonesOf([feature.getGeometry()]),
+      place ? zonesOfPlace(place) : null,
+    ]);
     if (!controller.signal.aborted) {
-      countryPanel.show(info, detail, { atLabel, place: currentPlace });
+      countryPanel.show(info, detail, {
+        atLabel, place, flags, capitals, activeLayers, newsFocus: place ? place.name : null,
+        historicalBorders: Boolean(historyFeatures), timeZone, placeTimeZone,
+      });
     }
   }
   catch (err) {
@@ -405,13 +791,33 @@ const popupElement = $('popup');
 const popup = new ol.Overlay({ element: popupElement, positioning: 'bottom-center', offset: [0, -14], stopEvent: true });
 map.addOverlay(popup);
 
+/**
+ * What's under a pixel: markers, lines and areas first, then a state or province (when shown), then a
+ * country. States and countries are looked up in the base map's spatial index rather than by OpenLayers'
+ * pixel hit test, which took ~70 ms per mouse move across 4,400 states (~7 ms for countries); the index
+ * finds the few shapes near the point and checks them in well under a millisecond.
+ */
 function hitTest(pixel) {
   let hit = null;
   map.forEachFeatureAtPixel(pixel, (feature, layer) => {
-    hit = { type: layer.get('hit'), feature, layer };
-    return true; // layers are visited top-down, so markers win over the countries beneath them
-  }, { hitTolerance: 5, layerFilter: (layer) => Boolean(layer.get('hit')) });
-  return hit;
+    hit = { type: 'feature', feature, layer };
+    return true; // layers are visited top-down, so markers win over lines and areas beneath them
+  }, { hitTolerance: 5, layerFilter: (layer) => layer.get('hit') === 'feature' });
+  if (hit) {
+    return hit;
+  }
+  const coordinate = map.getCoordinateFromPixel(pixel);
+  const subdivision = state.base.has('subdivisions') ? basemap.subdivisionAtCoordinate(coordinate) : null;
+  if (subdivision) {
+    return { type: 'subdivision', feature: subdivision };
+  }
+  // on a past year, the states of that year are what's picked, not today's countries
+  const past = historyFeatures ? basemap.historyAtCoordinate(coordinate) : null;
+  if (past) {
+    return { type: 'past', feature: past };
+  }
+  const country = basemap.countryAtCoordinate(coordinate, view.getResolution());
+  return country ? { type: 'country', feature: country } : null;
 }
 
 function line(tag, text) {
@@ -443,41 +849,53 @@ function shadingEntry() {
   return [...active.values()].find((e) => e.descriptor.kind === 'REGION_SHADING' && e.data && servesAt(e.descriptor, state.at));
 }
 
+// A mouse can report moves faster than the screen redraws: look up what's under it once per frame.
+let pointerEvent = null;
+let pointerFrame = 0;
 map.on('pointermove', (event) => {
   if (event.dragging) {
     hideTooltip();
     return;
   }
+  pointerEvent = event;
+  pointerFrame = pointerFrame || requestAnimationFrame(() => {
+    pointerFrame = 0;
+    if (pointerEvent) {
+      hoverFlatMap(pointerEvent);
+    }
+  });
+});
+
+function hoverFlatMap(event) {
   const hit = hitTest(event.pixel);
+  const coordinate = map.getCoordinateFromPixel(event.pixel);
   map.getTargetElement().style.cursor = hit ? 'pointer' : '';
   if (!hit) {
-    hideTooltip();
+    basemap.setHovered(null);
+    // open sea: with time zones on, still say which zone it is
+    const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
+    if (zone) {
+      showTooltip(event, zoneTooltip((k) => zone.get(k)));
+    }
+    else {
+      hideTooltip();
+    }
     return;
   }
   if (hit.type === 'country') {
     const f = hit.feature;
     basemap.setHovered(f.get('code'));
-    const shading = shadingEntry();
-    if (shading) {
-      const props = basemap.shadingFor(f.get('iso'));
-      // values lead, names follow
-      showTooltip(event, [line('strong', props ? props.label : 'No data'), line('span', f.get('name'))]);
-    }
-    else {
-      showTooltip(event, [line('strong', f.get('name'))]);
-    }
+    showTooltip(event, [...countryTooltip(f.get('name'), f.get('iso')), ...contextLines(coordinate, f.get('name'))]);
     return;
   }
   if (hit.type === 'subdivision') {
-    // e.g. "Highland" / "Unitary district · Scotland · United Kingdom"
-    const f = hit.feature;
-    basemap.setHoveredSubdivision(f);
-    const where = [f.get('type'), f.get('unit') || f.get('region'), f.get('country')].filter(Boolean).join(' · ');
-    const shading = shadingEntry();
-    const props = shading ? basemap.shadingFor(f.get('iso')) : null;
-    showTooltip(event, shading
-      ? [line('strong', props ? props.label : 'No data'), line('span', `${f.get('name')} · ${where}`)]
-      : [line('strong', f.get('name')), line('span', where)]);
+    basemap.setHoveredSubdivision(hit.feature);
+    showTooltip(event, [...subdivisionTooltip((k) => hit.feature.get(k)), ...contextLines(coordinate, null)]);
+    return;
+  }
+  if (hit.type === 'past') {
+    basemap.setHoveredPast(hit.feature);
+    showTooltip(event, pastTooltip((k) => hit.feature.get(k), coordinate));
     return;
   }
   basemap.setHovered(null);
@@ -487,9 +905,96 @@ map.on('pointermove', (event) => {
     nodes.push(line('span', new Date(f.get('time')).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })));
   }
   showTooltip(event, nodes);
+}
+
+map.getViewport().addEventListener('mouseleave', () => {
+  pointerEvent = null; // a move still waiting for its frame mustn't bring the tooltip back
+  hideTooltip();
 });
 
-map.getViewport().addEventListener('mouseleave', hideTooltip);
+/** A country's tooltip lines; with shading on, the value leads and the name follows. */
+function countryTooltip(name, iso) {
+  if (shadingEntry()) {
+    const props = basemap.shadingFor(iso);
+    return [line('strong', props ? props.label : 'No data'), line('span', name)];
+  }
+  return [line('strong', name)];
+}
+
+/**
+ * A past state's tooltip: its name of the time and capital; with shading on, the shaded value of today's
+ * country under the mouse (the data is by today's countries); and the time zone when shown.
+ */
+function pastTooltip(get, coordinate) {
+  const nodes = [line('strong', pastTitle(get))];
+  if (get('capital')) {
+    nodes.push(line('span', `Capital: ${get('capital')}`));
+  }
+  if (shadingEntry()) {
+    const today = basemap.countryAtCoordinate(coordinate, view.getResolution());
+    const props = today ? basemap.shadingFor(today.get('iso')) : null;
+    if (today) {
+      nodes.push(line('span', `Today ${today.get('name')}: ${props ? props.label : 'no data'}`));
+    }
+  }
+  const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
+  if (zone) {
+    nodes.push(line('span', `🕒 ${standardTime(zone.get('zone'))} · ${zoneLabel(zone.get('label'))}`));
+  }
+  return nodes;
+}
+
+/**
+ * Lines added under a tooltip for a point on the map: the country there in the year the timeline shows
+ * ("In 1950: Russia (Soviet Union)"), when it differs from today's, and the time zone when they're shown.
+ */
+function contextLines(coordinate, todayName) {
+  const nodes = [];
+  const past = basemap.historyAtCoordinate(coordinate);
+  if (past && pastTitle((k) => past.get(k)) !== todayName) {
+    nodes.push(line('span', `In ${historyDate(state.at).slice(0, 4)}: ${pastTitle((k) => past.get(k))}`));
+  }
+  const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
+  if (zone) {
+    nodes.push(line('span', `🕒 ${standardTime(zone.get('zone'))} · ${zoneLabel(zone.get('label'))}`));
+  }
+  return nodes;
+}
+
+/** "UTC-05:00" -> "UTC−05:00" (a true minus sign) */
+function zoneLabel(label) {
+  return (label || '').replace('-', '−');
+}
+
+/**
+ * The time now at a standard offset from UTC, e.g. "09:32 standard time". Daylight saving isn't applied:
+ * one zone covers places with different rules (UTC−5 holds New York, which shifts, and Colombia, which
+ * doesn't).
+ */
+function standardTime(offsetHours) {
+  const at = new Date(Date.now() + offsetHours * 3600_000);
+  const time = new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: '2-digit', minute: '2-digit' }).format(at);
+  return `${time} standard time`;
+}
+
+/** A time zone's own tooltip (over open sea): "UTC−05:00" / "09:32 standard time" / example places. */
+function zoneTooltip(get) {
+  const nodes = [line('strong', zoneLabel(get('label'))), line('span', standardTime(get('zone')))];
+  if (get('places')) {
+    nodes.push(line('span', get('places')));
+  }
+  return nodes;
+}
+
+/** e.g. "Highland" / "Unitary district · Scotland · United Kingdom"; with shading on, the value leads. */
+function subdivisionTooltip(get) {
+  const where = [get('type'), get('unit') || get('region'), get('country')].filter(Boolean).join(' · ');
+  const shading = shadingEntry();
+  const props = shading ? basemap.shadingFor(get('iso')) : null;
+  return shading
+    ? [line('strong', props ? props.label : 'No data'), line('span', `${get('name')} · ${where}`)]
+    : [line('strong', get('name')), line('span', where)];
+}
 
 /** The details card for a marker, shape or line. {@code get} reads one property (2D and 3D store them differently). */
 function popupNodes(get, layerId) {
@@ -525,18 +1030,31 @@ function showPopup(feature, coordinate, layer) {
   popup.setPosition(coordinate);
 }
 
-/** The same card on the globe, placed at a screen position. */
-function showPopupAt(properties, layerId, clientX, clientY) {
+/** Where the globe's popup is anchored: a marker's position, or where a shape or line was clicked. */
+let popupLonLat = null;
+
+/** The same card on the globe. It follows its place as the globe turns, and hides when it goes round the back. */
+function showPopupAt(properties, layerId, lonLat) {
   const card = $('popup-3d');
   card.replaceChildren(...popupNodes((k) => properties[k], layerId));
-  card.style.left = `${clientX}px`;
-  card.style.top = `${clientY}px`;
-  card.hidden = false;
+  popupLonLat = lonLat;
+  placeGlobePopup();
+}
+
+function placeGlobePopup() {
+  const card = $('popup-3d');
+  const at = popupLonLat && globe.project(popupLonLat);
+  card.hidden = !at;
+  if (at) {
+    card.style.left = `${at[0]}px`;
+    card.style.top = `${at[1]}px`;
+  }
 }
 
 function hidePopup() {
   popupElement.hidden = true;
   popup.setPosition(undefined);
+  popupLonLat = null;
   $('popup-3d').hidden = true;
 }
 
@@ -553,13 +1071,10 @@ map.on('singleclick', (event) => {
     selectCountry(hit.feature.get('code'));
   }
   else if (hit?.type === 'subdivision') {
-    // a state/province: open its country, outline the state, and name it in the panel
-    const country = basemap.countryForIso(hit.feature.get('iso'));
-    if (country) {
-      selectCountry(country.get('code'), { fit: false, place: describeSubdivision(hit.feature) });
-      setPin(null);
-      basemap.setSelectedPlaces([hit.feature]);
-    }
+    selectSubdivision((k) => hit.feature.get(k));
+  }
+  else if (hit?.type === 'past') {
+    selectPast(hit.feature);
   }
   else {
     clearCountry();
@@ -572,6 +1087,137 @@ document.addEventListener('keydown', (event) => {
     clearCountry();
   }
 });
+
+// ------------------------------------------------------------------ hold a number key to show a layer
+
+/**
+ * Number keys show a layer for as long as they're held, for a quick look: 1 the states, provinces and
+ * regions, 2 News impact, 3 Major earthquakes, then the other layers in the panel's order. Letting go puts
+ * everything back as it was, including a shading layer the held one had to switch off. Shift + the number
+ * switches the layer on or off for good instead.
+ */
+let keyBindings = new Map(); // '1' -> { base: 'subdivisions' } | { layer: descriptor }
+const heldKeys = new Map(); // key -> how to undo it (null when the layer was already on)
+
+/**
+ * The layers' keys, in a fixed order so a new layer never moves an existing one: News 2, earthquakes 3, the
+ * other hazards, then the rest. After 9 come the two keys beside 0 on the number row, "-" and "=". Layers not
+ * listed here (new ones) take any keys left over.
+ */
+const KEY_ORDER = ['news-impact', 'earthquakes', 'volcanoes', 'storms', 'wildfires', 'currency-areas', 'currency-value', 'languages', 'population'];
+const LAYER_KEYS = ['2', '3', '4', '5', '6', '7', '8', '9', '-', '='];
+
+function numberKeys(list) {
+  const bindings = new Map([['1', { base: 'subdivisions' }], ['0', { base: 'timezones' }]]);
+  const ordered = [
+    ...KEY_ORDER.map((id) => list.find((d) => d.id === id)).filter(Boolean),
+    ...list.filter((d) => !KEY_ORDER.includes(d.id)),
+  ];
+  ordered.slice(0, LAYER_KEYS.length).forEach((d, i) => bindings.set(LAYER_KEYS[i], { layer: d }));
+  return bindings;
+}
+
+function keyHints(bindings) {
+  const hints = { base: {}, layers: {} };
+  for (const [key, b] of bindings) {
+    if (b.base) {
+      hints.base[b.base] = key;
+    }
+    else {
+      hints.layers[b.layer.id] = key;
+    }
+  }
+  return hints;
+}
+
+function typingIn(target) {
+  return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName));
+}
+
+/** Shows what a key is bound to; returns how to undo it, or null if it was already showing. */
+function showWhileHeld(binding) {
+  if (binding.base) {
+    const id = binding.base;
+    if (state.base.has(id)) {
+      return null;
+    }
+    setBase(id, true);
+    panel.setBaseChecked(id, true);
+    return () => {
+      setBase(id, false);
+      panel.setBaseChecked(id, false);
+    };
+  }
+  const d = binding.layer;
+  if (active.has(d.id)) {
+    return null;
+  }
+  // only one shading layer at a time: remember the one this replaces, to bring it back afterwards
+  const replaced = d.kind === 'REGION_SHADING'
+    ? [...active.values()].filter((e) => e.descriptor.kind === 'REGION_SHADING').map((e) => e.descriptor)
+    : [];
+  setLayerOn(d, true);
+  return () => {
+    setLayerOn(d, false);
+    replaced.forEach((r) => setLayerOn(r, true));
+  };
+}
+
+function releaseKey(key) {
+  if (heldKeys.has(key)) {
+    heldKeys.get(key)?.();
+    heldKeys.delete(key);
+  }
+}
+
+/**
+ * The number on the key pressed, from the physical key: with Shift held, the browser reports Shift+1 as "!"
+ * (on a US keyboard) and other symbols elsewhere, but the key is still Digit1.
+ */
+function digitOf(event) {
+  const code = event.code || '';
+  const match = /^(?:Digit|Numpad)([0-9])$/.exec(code);
+  if (match) {
+    return match[1];
+  }
+  if (code === 'Minus' || code === 'NumpadSubtract') {
+    return '-'; // Shift+- arrives as "_"
+  }
+  if (code === 'Equal') {
+    return '='; // Shift+= arrives as "+"
+  }
+  return event.key;
+}
+
+/** Shift + a number key: switches the layer on or off for good, like ticking its box in the layer panel. */
+function toggleForGood(binding) {
+  if (binding.base) {
+    const on = !state.base.has(binding.base);
+    setBase(binding.base, on, true);
+    panel.setBaseChecked(binding.base, on);
+  }
+  else {
+    setLayerOn(binding.layer, !active.has(binding.layer.id));
+  }
+}
+
+document.addEventListener('keydown', (event) => {
+  const key = digitOf(event);
+  const binding = keyBindings.get(key);
+  if (!binding || !panel || event.repeat || event.ctrlKey || event.metaKey || event.altKey || typingIn(event.target)) {
+    return;
+  }
+  if (event.shiftKey) {
+    event.preventDefault();
+    toggleForGood(binding);
+  }
+  else if (!heldKeys.has(key)) {
+    heldKeys.set(key, showWhileHeld(binding));
+  }
+});
+document.addEventListener('keyup', (event) => releaseKey(digitOf(event)));
+// switching to another window while a key is down would otherwise leave the layer showing
+window.addEventListener('blur', () => [...heldKeys.keys()].forEach(releaseKey));
 
 map.on('moveend', () => {
   if (is3d()) {
@@ -727,7 +1373,7 @@ $('layer-panel-toggle').addEventListener('click', (event) => {
 const shadingValues = new WeakMap(); // layer response -> Map(iso -> properties), built once per response
 
 const globe = createGlobe({
-  canvas: $('globe'),
+  container: $('globe'),
   getTheme: ctx.theme,
   getLayers: () => [...active.values()]
     .filter((e) => e.data && e.descriptor.kind !== 'REGION_SHADING' && servesAt(e.descriptor, state.at))
@@ -743,40 +1389,47 @@ const globe = createGlobe({
     return { values: shadingValues.get(e.data), legend: e.data.legend || { min: 0, max: 1 } };
   },
   getSelected: () => state.country,
+  // the picked past state's version key, for its outline on the globe
+  getSelectedPast: () => (state.past ? basemap.historyFeatureByState(state.past)?.get('key') || null : null),
+  getSelectedPlaces: () => basemap.selectedPlaceCodes(),
   getPin: () => currentPin,
-  getBase: () => ({ borders: state.base.has('borders'), grid: state.base.has('grid') }),
-  // on phones the country sheet covers the lower half, so centre the globe in the strip above it
-  getFocus: () => {
-    const sheet = $('country-panel');
-    if (!narrow() || sheet.hidden) {
-      return null;
-    }
-    const top = $('layer-panel').getBoundingClientRect().bottom;
-    return [window.innerWidth / 2, (top + sheet.getBoundingClientRect().top) / 2];
-  },
+  getBase: () => ({
+    borders: state.base.has('borders'), grid: state.base.has('grid'),
+    subdivisions: state.base.has('subdivisions'), timezones: state.base.has('timezones'),
+  }),
+  getHistory: () => historyFeatures,
+  getPadding: viewPadding,
   markerScale: () => Math.min(1, Math.max(0.5, window.innerWidth / 1100)),
   onHover: globeHover,
   onLeave: () => { tooltip.hidden = true; },
   onClick: globeClick,
+  onMove: placeGlobePopup,
   // keep the link's view= in step with the globe, written in flat-map terms so it works in both modes
   onViewChange: (globeView) => {
-    if (is3d()) {
+    if (is3d() && globeView) {
       const { center, resolution } = flatViewFor(globeView);
       state.view = { center, zoom: Math.max(view.getMinZoom(), view.getZoomForResolution(resolution)) };
       writeState(state);
     }
   },
 });
-// the country sheet opening, filling in or closing moves the globe's focus on phones
-new ResizeObserver(() => globe.render()).observe($('country-panel'));
 
 /**
- * The middle of the part of the flat map not covered by the side panels, in pixels. The globe is matched to
- * this point rather than the window's centre, which (with the layer panel on the left) sits well to the west.
+ * The part of the screen where the map can be seen, as padding: the layer panel covers the left on a
+ * desktop, and on a phone the country sheet covers the lower half while a country is selected. The globe
+ * centres itself in this area, and the 2D/3D switch keeps the same place at its middle.
  */
+function viewPadding() {
+  if (narrow()) {
+    return { top: 120, right: 12, bottom: state.country ? Math.round(window.innerHeight * 0.55) + 12 : 110, left: 12 };
+  }
+  return { top: 24, right: 24, bottom: 110, left: 360 };
+}
+
+/** The middle of that area, as an offset from the middle of the window, in pixels. */
 function visibleCenterPixel() {
   const [w, h] = map.getSize() ?? [window.innerWidth, window.innerHeight];
-  const [top, right, bottom, left] = worldPadding();
+  const { top, right, bottom, left } = viewPadding();
   return { dx: (left + w - right) / 2 - w / 2, dy: (top + h - bottom) / 2 - h / 2 };
 }
 
@@ -795,15 +1448,40 @@ function globeViewForFlat() {
   return { lonLat: ol.proj.toLonLat([x + dx * resolution, y - dy * resolution], projection), metresPerPixel: resolution };
 }
 
+/**
+ * Frames something on the globe exactly as the flat map would: runs the flat map's own fit (same padding,
+ * same zoom limits) on the hidden flat map, then flies the globe to the matching place and scale.
+ */
+function flyGlobeLike(fitFlat) {
+  fitFlat();
+  const { lonLat, metresPerPixel } = globeViewForFlat();
+  globe.flyTo(lonLat, metresPerPixel);
+}
+
 /** The same tooltips as the flat map: values lead, names follow. */
 function globeHover(hit, clientX, clientY) {
   const p = hit.properties;
+  const coordinate = hit.lonLat ? ol.proj.fromLonLat(hit.lonLat, projection) : null;
+  if (hit.type === 'sea') {
+    const zone = state.base.has('timezones') ? basemap.timezoneAtCoordinate(coordinate) : null;
+    if (zone) {
+      placeTooltip(clientX, clientY, zoneTooltip((k) => zone.get(k)));
+    }
+    else {
+      tooltip.hidden = true;
+    }
+    return;
+  }
   if (hit.type === 'country') {
-    const shading = shadingEntry();
-    const value = shading ? basemap.shadingFor(p.iso) : null;
-    placeTooltip(clientX, clientY, shading
-      ? [line('strong', value ? value.label : 'No data'), line('span', p.name)]
-      : [line('strong', p.name)]);
+    placeTooltip(clientX, clientY, [...countryTooltip(p.name, p.iso), ...contextLines(coordinate, p.name)]);
+    return;
+  }
+  if (hit.type === 'subdivision') {
+    placeTooltip(clientX, clientY, [...subdivisionTooltip((k) => p[k]), ...contextLines(coordinate, null)]);
+    return;
+  }
+  if (hit.type === 'past') {
+    placeTooltip(clientX, clientY, pastTooltip((k) => p[k], coordinate));
     return;
   }
   const nodes = [line('strong', p.label || String(p.value))];
@@ -813,14 +1491,23 @@ function globeHover(hit, clientX, clientY) {
   placeTooltip(clientX, clientY, nodes);
 }
 
-function globeClick(hit, clientX, clientY) {
+function globeClick(hit) {
   hidePopup();
   tooltip.hidden = true;
   if (hit?.type === 'feature') {
-    showPopupAt(hit.properties, hit.layerId, clientX, clientY);
+    showPopupAt(hit.properties, hit.layerId, hit.lonLat);
   }
   else if (hit?.type === 'country') {
     selectCountry(hit.properties.code);
+  }
+  else if (hit?.type === 'subdivision') {
+    selectSubdivision((k) => hit.properties[k]);
+  }
+  else if (hit?.type === 'past') {
+    const feature = basemap.historyFeatureByKey(hit.properties.key);
+    if (feature) {
+      selectPast(feature);
+    }
   }
   else {
     clearCountry();
@@ -834,17 +1521,22 @@ function is3d() {
 /** Switches between the flat map and the globe, keeping the same place in view at the same ground scale. */
 function setMode(mode) {
   const to3d = mode === '3d';
-  if (!to3d && is3d()) {
-    const { center, resolution } = flatViewFor(globe.view());
+  const globeView = globe.view();
+  if (!to3d && is3d() && globeView) {
+    const { center, resolution } = flatViewFor(globeView);
     view.setResolution(resolution);
     view.setCenter(center);
   }
   state.mode = to3d ? '3d' : null;
   $('map').style.visibility = to3d ? 'hidden' : '';
-  globe.setVisible(to3d); // sizes the globe first, so lookAt can match the flat map's scale
+  const shown = globe.setVisible(to3d); // the first time, this loads the globe's map library
   if (to3d) {
     const { lonLat, metresPerPixel } = globeViewForFlat();
     globe.lookAt(lonLat, metresPerPixel);
+    shown.catch((err) => {
+      $('loading').hidden = false;
+      $('loading').textContent = `The globe couldn't load: ${err.message}`;
+    });
   }
   for (const b of document.querySelectorAll('[data-view]')) {
     b.setAttribute('aria-pressed', String(b.dataset.view === (to3d ? '3d' : '2d')));
@@ -888,17 +1580,18 @@ async function start() {
     $('loading').hidden = false;
     $('loading').textContent = `The map couldn't load country shapes: ${shapes.reason.message}`;
   }
-  globe.setCountries(basemap.worldGeoJson()?.features ?? []);
   if (state.mode === '3d') {
     setMode('3d');
   }
 
   descriptors = layers.status === 'fulfilled' ? layers.value : [];
+  keyBindings = numberKeys(descriptors);
   panel = createLayerPanel($('layer-list'), {
     descriptors, state,
     onToggle: setLayerOn,
     onOption: setOption,
-    onBase: setBase,
+    onBase: (id, on) => setBase(id, on, true),
+    keys: keyHints(keyBindings),
   });
   if (layers.status === 'rejected') {
     $('layer-list').append(line('p', `Couldn't load the layer list: ${layers.reason.message}`));
@@ -914,6 +1607,7 @@ async function start() {
   }
   updateTimelineAvailability();
   updateAttribution();
+  updateHistory(); // a link into the past opens with that year's borders
   loadUpdateStatus();
 
   if (state.country && !selectCountry(state.country, { fit: !linkHasView })) {

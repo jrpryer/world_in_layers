@@ -48,11 +48,17 @@ export const api = {
     return getJson(`/api/layers/${encodeURIComponent(id)}?${params}`, { signal });
   },
 
-  /** Leaders and per-layer sections for the country panel. Options are namespaced by layer id. */
-  country(iso, at, optionsByLayer, signal) {
+  /**
+   * Leaders and per-layer sections for the country panel. Options are namespaced by layer id.
+   * @param placeNames spellings of a place picked inside the country; sections such as the news narrow to it
+   */
+  country(iso, at, optionsByLayer, signal, placeNames = []) {
     const params = new URLSearchParams();
     if (at) {
       params.set('at', at);
+    }
+    for (const name of placeNames) {
+      params.append('place', name);
     }
     for (const [layer, values] of Object.entries(optionsByLayer)) {
       for (const [key, value] of Object.entries(values)) {

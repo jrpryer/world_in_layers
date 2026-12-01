@@ -72,6 +72,838 @@ public class PrepareMapData {
 		if (what.equals("all") || what.equals("places")) {
 			preparePlaces();
 		}
+		if (what.equals("all") || what.equals("flags")) {
+			prepareFlags();
+		}
+		if (what.equals("all") || what.equals("timezones")) {
+			prepareTimeZones();
+		}
+		if (what.equals("all") || what.equals("history")) {
+			prepareHistoricalBorders();
+		}
+		if (what.equals("all") || what.equals("population")) {
+			preparePopulation();
+		}
+		if (what.equals("all") || what.equals("events")) {
+			prepareHistoryEvents();
+		}
+		if (what.equals("all") || what.equals("eruptions")) {
+			prepareEruptions();
+		}
+		if (what.equals("all") || what.equals("storms")) {
+			prepareStorms();
+		}
+	}
+
+	// ------------------------------------------------------------------ hazards: volcanic eruptions
+
+	static final String GVP_WFS = "https://webservices.volcano.si.edu/geoserver/GVP-VOTW/ows?service=WFS&version=1.0.0"
+			+ "&request=GetFeature&outputFormat=application/json&typeName=GVP-VOTW:";
+
+	/** Smithsonian country names that differ from Natural Earth's. */
+	static final Map<String, String> GVP_COUNTRY_ALIASES = Map.ofEntries(
+			Map.entry("United States", "US"), Map.entry("DR Congo", "CD"), Map.entry("Congo, DRC", "CD"),
+			Map.entry("Cabo Verde", "CV"), Map.entry("Cape Verde", "CV"), Map.entry("Turkiye", "TR"), Map.entry("Turkey", "TR"),
+			Map.entry("Saint Vincent and the Grenadines", "VC"), Map.entry("Saint Kitts and Nevis", "KN"),
+			Map.entry("North Korea", "KP"), Map.entry("South Korea", "KR"), Map.entry("Solomon Islands", "SB"),
+			Map.entry("Sao Tome and Principe", "ST"), Map.entry("Equatorial Guinea", "GQ"), Map.entry("Eswatini", "SZ"),
+			Map.entry("Wallis and Futuna", "WF"), Map.entry("French Southern and Antarctic Lands", "TF"),
+			Map.entry("Heard Island and McDonald Islands", "HM"), Map.entry("Saint Helena", "SH"), Map.entry("Svalbard", "NO"),
+			Map.entry("Jan Mayen", "NO"), Map.entry("Bosnia and Herzegovina", "BA"), Map.entry("Montserrat", "MS"),
+			Map.entry("Guadeloupe", "FR"), Map.entry("Martinique", "FR"), Map.entry("Reunion", "FR"), Map.entry("Mayotte", "FR"),
+			Map.entry("Union of the Comoros", "KM"));
+
+	/**
+	 * Writes src/main/resources/data/eruptions.json for the Volcanic eruptions layer: every confirmed eruption
+	 * since 1880 (plus older ones still going after 1900) from the Smithsonian Global Volcanism Program's
+	 * Volcanoes of the World database, with the volcano's position, country, Volcanic Explosivity Index (VEI)
+	 * and dates. GVP terms: free for non-commercial use with credit. Unknown months and days are widened (a
+	 * start in an unknown month counts from 1 January, an end from 31 December), and "continuing" eruptions
+	 * (end date marked ">") carry the date they were last reported active.
+	 */
+	@SuppressWarnings("unchecked")
+	static void prepareEruptions() throws Exception {
+		Map<String, String> isoByName = new LinkedHashMap<>();
+		for (Object f : features(Path.of("src", "main", "resources", "static", "data", "countries-50m.json"))) {
+			Map<String, Object> props = properties(f);
+			if (str(props, "iso") != null) {
+				isoByName.put(str(props, "name"), str(props, "iso"));
+			}
+		}
+		isoByName.putAll(GVP_COUNTRY_ALIASES);
+
+		Map<String, String> countryOf = new LinkedHashMap<>(); // volcano number -> Smithsonian country name
+		Map<String, Object> volcanoes = (Map<String, Object>) Json.parse(download(GVP_WFS
+				+ "Smithsonian_VOTW_Holocene_Volcanoes&propertyName=Volcano_Number,Country"));
+		for (Object f : (List<Object>) volcanoes.get("features")) {
+			Map<String, Object> props = properties(f);
+			countryOf.put(String.valueOf(((Number) props.get("Volcano_Number")).longValue()), str(props, "Country"));
+		}
+
+		Set<String> unmatched = new java.util.TreeSet<>();
+		List<Object> eruptions = new ArrayList<>();
+		for (String filter : List.of("StartDateYear>=1880 AND StartDateYear<1950", "StartDateYear>=1950 AND StartDateYear<1990",
+				"StartDateYear>=1990", "StartDateYear<1880 AND (EndDateYear>=1900 OR EndDateYearModifier='>')")) {
+			// the service answers at most 5,000 rows, so the years are fetched in parts
+			Map<String, Object> part = (Map<String, Object>) Json.parse(download(GVP_WFS + "Smithsonian_VOTW_Holocene_Eruptions&cql_filter="
+					+ java.net.URLEncoder.encode(filter, StandardCharsets.UTF_8)));
+			for (Object f : (List<Object>) part.get("features")) {
+				Map<String, Object> feature = (Map<String, Object>) f;
+				Map<String, Object> p = (Map<String, Object>) feature.get("properties");
+				if (!"Confirmed Eruption".equals(str(p, "Activity_Type")) || !(p.get("StartDateYear") instanceof Number)) {
+					continue;
+				}
+				List<Object> xy = (List<Object>) ((Map<String, Object>) feature.get("geometry")).get("coordinates");
+				String volcano = String.valueOf(((Number) p.get("Volcano_Number")).longValue());
+				String country = countryOf.get(volcano);
+				List<Object> isos = new ArrayList<>();
+				if (country != null) {
+					for (String part1 : country.split("-")) { // border volcanoes: "Chile-Argentina"
+						String iso = isoByName.get(part1.strip());
+						if (iso != null) {
+							isos.add(iso);
+						}
+						else {
+							unmatched.add(part1.strip());
+						}
+					}
+				}
+				String start = eruptionDate(p, "Start", false);
+				boolean continuing = ">".equals(str(p, "EndDateYearModifier"));
+				String end = p.get("EndDateYear") instanceof Number ? eruptionDate(p, "End", true) : start;
+				List<Object> row = new ArrayList<>(List.of(Double.parseDouble(volcano), str(p, "Volcano_Name"),
+						country == null ? "" : country, isos, round(((Number) xy.get(0)).doubleValue(), 3), round(((Number) xy.get(1)).doubleValue(), 3)));
+				row.add(p.get("ExplosivityIndexMax") instanceof Number vei ? vei.doubleValue() : null);
+				row.addAll(List.of(start, end, continuing));
+				eruptions.add(row);
+			}
+		}
+		if (!unmatched.isEmpty()) {
+			System.out.println("  Countries without an ISO code (add to GVP_COUNTRY_ALIASES if they matter): " + unmatched);
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "Global Volcanism Program, Smithsonian Institution: Volcanoes of the World (volcano.si.edu), "
+				+ "fetched " + LocalDate.now() + " by scripts/PrepareMapData.java; free for non-commercial use with credit");
+		out.put("fields", List.of("volcano", "name", "country", "isos", "lon", "lat", "vei", "start", "end", "continuing"));
+		out.put("eruptions", eruptions);
+		Path target = Path.of("src", "main", "resources", "data", "eruptions.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d eruptions to %s (%,d KB)%n", eruptions.size(), target, Files.size(target) / 1024);
+	}
+
+	/** "2021-03-00" style Smithsonian dates as ISO dates; unknown parts widen to the start or end of the year/month. */
+	static String eruptionDate(Map<String, Object> p, String which, boolean end) {
+		int year = ((Number) p.get(which + "DateYear")).intValue();
+		int month = p.get(which + "DateMonth") instanceof Number m ? m.intValue() : 0;
+		int day = p.get(which + "DateDay") instanceof Number d ? d.intValue() : 0;
+		if (month < 1 || month > 12) {
+			month = end ? 12 : 1;
+			day = 0;
+		}
+		if (day < 1) {
+			day = end ? java.time.YearMonth.of(year, month).lengthOfMonth() : 1;
+		}
+		return String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day);
+	}
+
+	// ------------------------------------------------------------------ hazards: tropical storms
+
+	static final String IBTRACS_ALL = "https://www.ncei.noaa.gov/data/international-best-track-archive-for-climate-stewardship-ibtracs/"
+			+ "v04r01/access/csv/ibtracs.ALL.list.v04r01.csv";
+	static final int STORMS_FROM = 1900;
+
+	/**
+	 * Writes src/main/resources/data/storms.json for the Tropical storms layer: every hurricane, typhoon and
+	 * cyclone since 1900 from NOAA's IBTrACS (v04r01, public domain), one row per storm with its name, season,
+	 * basin, first and last time, peak wind (knots), peak Saffir-Simpson category and track. The 333 MB archive
+	 * is read as a stream; tracks keep the six-hourly fixes and are simplified to about 10 km. The app adds the
+	 * newest storms itself from IBTrACS' "last 3 years" file, so this only needs re-running now and then.
+	 */
+	static void prepareStorms() throws Exception {
+		System.out.println("Reading " + IBTRACS_ALL + " (about 330 MB)...");
+		HttpRequest request = HttpRequest.newBuilder(URI.create(IBTRACS_ALL)).header("User-Agent", USER_AGENT)
+				.timeout(Duration.ofMinutes(20)).GET().build();
+		HttpResponse<java.util.stream.Stream<String>> response = HTTP.send(request, HttpResponse.BodyHandlers.ofLines());
+		if (response.statusCode() != 200) {
+			throw new IOException("IBTrACS answered HTTP " + response.statusCode());
+		}
+		Map<String, Map<String, Object>> storms = new LinkedHashMap<>();
+		Map<String, Integer> col = new LinkedHashMap<>();
+		int[] lineNumber = { 0 };
+		try (var lines = response.body()) {
+			lines.forEach(line -> {
+				int n = lineNumber[0]++;
+				String[] cells = line.split(",", -1);
+				if (n == 0) {
+					for (int i = 0; i < cells.length; i++) {
+						col.put(cells[i].strip(), i);
+					}
+					return;
+				}
+				if (n == 1) {
+					return; // the units row
+				}
+				int season = parseInt(cells[col.get("SEASON")]);
+				String time = cells[col.get("ISO_TIME")].strip();
+				// "main", or "PROVISIONAL"/"US-PROVISIONAL" for recent storms; "_spur" rows are alternative branches
+				String trackType = cells[col.get("TRACK_TYPE")].strip().toLowerCase(Locale.ROOT);
+				if (season < STORMS_FROM || trackType.isEmpty() || trackType.contains("spur")
+						|| time.length() < 16 || !Set.of("00", "06", "12", "18").contains(time.substring(11, 13)) || !time.endsWith(":00:00")) {
+					return; // six-hourly fixes of the main track only
+				}
+				String sid = cells[col.get("SID")].strip();
+				Map<String, Object> storm = storms.computeIfAbsent(sid, k -> {
+					Map<String, Object> s = new LinkedHashMap<>();
+					String name = cells[col.get("NAME")].strip();
+					s.put("name", name.isEmpty() || name.equals("NOT_NAMED") || name.equals("UNNAMED") ? null : name);
+					s.put("season", season);
+					s.put("basin", cells[col.get("BASIN")].strip());
+					s.put("start", time.substring(0, 16).replace(' ', 'T'));
+					s.put("wind", 0);
+					s.put("category", -5);
+					s.put("track", new ArrayList<double[]>());
+					return s;
+				});
+				storm.put("end", time.substring(0, 16).replace(' ', 'T'));
+				int wind = Math.max(parseInt(cells[col.get("USA_WIND")]), parseInt(cells[col.get("WMO_WIND")]));
+				storm.put("wind", Math.max((int) storm.get("wind"), wind));
+				int category = parseInt(cells[col.get("USA_SSHS")]);
+				if (category != Integer.MIN_VALUE) {
+					storm.put("category", Math.max((int) storm.get("category"), category));
+				}
+				double lat = Double.parseDouble(cells[col.get("LAT")].strip());
+				double lon = Double.parseDouble(cells[col.get("LON")].strip());
+				lon = lon > 180 ? lon - 360 : lon;
+				@SuppressWarnings("unchecked")
+				List<double[]> track = (List<double[]>) storm.get("track");
+				track.add(new double[] { lon, lat });
+			});
+		}
+		List<Object> rows = new ArrayList<>();
+		for (var e : storms.entrySet()) {
+			Map<String, Object> s = e.getValue();
+			@SuppressWarnings("unchecked")
+			List<double[]> track = (List<double[]>) s.get("track");
+			List<Object> points = new ArrayList<>();
+			for (double[] p : simplifyTrack(track, 0.1)) {
+				points.add(List.of(round(p[0], 2), round(p[1], 2)));
+			}
+			rows.add(java.util.Arrays.asList(e.getKey(), s.get("name"), (double) (int) s.get("season"), s.get("basin"), s.get("start"), s.get("end"),
+					(double) (int) s.get("wind"), (double) (int) s.get("category"), points));
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "NOAA NCEI IBTrACS v04r01 (public domain), storms since " + STORMS_FROM + ", fetched " + LocalDate.now()
+				+ " by scripts/PrepareMapData.java");
+		out.put("fields", List.of("sid", "name", "season", "basin", "start", "end", "wind", "category", "track"));
+		out.put("storms", rows);
+		Path target = Path.of("src", "main", "resources", "data", "storms.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d storms to %s (%,d KB)%n", rows.size(), target, Files.size(target) / 1024);
+	}
+
+	static int parseInt(String cell) {
+		String v = cell.strip();
+		if (v.isEmpty()) {
+			return Integer.MIN_VALUE;
+		}
+		try {
+			return (int) Math.round(Double.parseDouble(v));
+		}
+		catch (NumberFormatException e) {
+			return Integer.MIN_VALUE;
+		}
+	}
+
+	/** Douglas-Peucker on a track, splitting the work at the 180th meridian so a crossing isn't smoothed across the map. */
+	static List<double[]> simplifyTrack(List<double[]> track, double tolerance) {
+		if (track.size() < 3) {
+			return track;
+		}
+		List<double[]> out = new ArrayList<>();
+		int start = 0;
+		for (int i = 1; i <= track.size(); i++) {
+			boolean jump = i < track.size() && Math.abs(track.get(i)[0] - track.get(i - 1)[0]) > 180;
+			if (i == track.size() || jump) {
+				List<double[]> piece = track.subList(start, i);
+				boolean[] keep = new boolean[piece.size()];
+				keep[0] = true;
+				keep[piece.size() - 1] = true;
+				markTrack(piece, 0, piece.size() - 1, tolerance, keep);
+				for (int k = 0; k < piece.size(); k++) {
+					if (keep[k]) {
+						out.add(piece.get(k));
+					}
+				}
+				start = i;
+			}
+		}
+		return out;
+	}
+
+	static void markTrack(List<double[]> pts, int a, int b, double tolerance, boolean[] keep) {
+		if (b <= a + 1) {
+			return;
+		}
+		double[] p = pts.get(a);
+		double[] q = pts.get(b);
+		double dx = q[0] - p[0];
+		double dy = q[1] - p[1];
+		double length = Math.hypot(dx, dy);
+		int farthest = -1;
+		double max = tolerance;
+		for (int i = a + 1; i < b; i++) {
+			double[] r = pts.get(i);
+			double d = length == 0 ? Math.hypot(r[0] - p[0], r[1] - p[1]) : Math.abs(dy * r[0] - dx * r[1] + q[0] * p[1] - q[1] * p[0]) / length;
+			if (d > max) {
+				max = d;
+				farthest = i;
+			}
+		}
+		if (farthest >= 0) {
+			keep[farthest] = true;
+			markTrack(pts, a, farthest, tolerance, keep);
+			markTrack(pts, farthest, b, tolerance, keep);
+		}
+	}
+
+	// ------------------------------------------------------------------ population
+
+	static final String WORLD_BANK = "https://api.worldbank.org/v2/";
+	static final int POPULATION_FIRST_YEAR = 1960;
+
+	/**
+	 * Writes src/main/resources/data/population.json for the Population layer: every country's population each
+	 * year from 1960, from the World Bank's World Development Indicators (SP.POP.TOTL, CC BY 4.0), plus the
+	 * world total. Re-run yearly: the World Bank adds the previous year's figures around mid-year and revises
+	 * older ones.
+	 */
+	@SuppressWarnings("unchecked")
+	static void preparePopulation() throws Exception {
+		// which World Bank codes are countries (with an ISO code) rather than groups such as "Euro area"
+		Map<String, String> iso2ByIso3 = new LinkedHashMap<>();
+		Map<String, String> names = new LinkedHashMap<>();
+		List<Object> countryList = (List<Object>) ((List<Object>) Json.parse(download(WORLD_BANK + "country?format=json&per_page=400"))).get(1);
+		for (Object c : countryList) {
+			Map<String, Object> country = (Map<String, Object>) c;
+			String region = String.valueOf(((Map<String, Object>) country.get("region")).get("value")).strip();
+			String iso2 = str(country, "iso2Code");
+			if (!region.equals("Aggregates") && iso2 != null && iso2.matches("[A-Z]{2}")) {
+				iso2ByIso3.put(str(country, "id"), iso2);
+				names.put(iso2, str(country, "name"));
+			}
+		}
+
+		int lastYear = LocalDate.now().getYear();
+		List<Object> response = (List<Object>) Json.parse(download(WORLD_BANK + "country/all/indicator/SP.POP.TOTL?format=json&per_page=30000&date="
+				+ POPULATION_FIRST_YEAR + ":" + lastYear));
+		Map<String, Object> meta = (Map<String, Object>) response.get(0);
+		if (((Number) meta.get("pages")).intValue() != 1) {
+			throw new IOException("Expected the World Bank to answer in one page; raise per_page");
+		}
+		Map<String, Map<Integer, Long>> byCountry = new TreeMap<>();
+		Map<Integer, Long> world = new TreeMap<>();
+		int newest = POPULATION_FIRST_YEAR;
+		for (Object r : (List<Object>) response.get(1)) {
+			Map<String, Object> row = (Map<String, Object>) r;
+			if (!(row.get("value") instanceof Number value)) {
+				continue;
+			}
+			int year = Integer.parseInt(str(row, "date"));
+			String iso3 = str(row, "countryiso3code");
+			if ("WLD".equals(iso3)) {
+				world.put(year, value.longValue());
+				newest = Math.max(newest, year);
+			}
+			else if (iso2ByIso3.containsKey(iso3)) {
+				byCountry.computeIfAbsent(iso2ByIso3.get(iso3), k -> new TreeMap<>()).put(year, value.longValue());
+			}
+		}
+
+		// one array per country, a value per year from 1960 (null where the World Bank has none)
+		final int last = newest;
+		Map<String, Object> countries = new LinkedHashMap<>();
+		byCountry.forEach((iso, years) -> {
+			List<Object> values = new ArrayList<>();
+			for (int y = POPULATION_FIRST_YEAR; y <= last; y++) {
+				values.add(years.containsKey(y) ? (double) years.get(y) : null);
+			}
+			countries.put(iso, Map.of("name", names.get(iso), "values", values));
+		});
+		List<Object> worldValues = new ArrayList<>();
+		for (int y = POPULATION_FIRST_YEAR; y <= last; y++) {
+			worldValues.add(world.containsKey(y) ? (double) world.get(y) : null);
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "World Bank, World Development Indicators: Population, total (SP.POP.TOTL), CC BY 4.0; "
+				+ "data last updated " + meta.get("lastupdated") + ", fetched " + LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("firstYear", (double) POPULATION_FIRST_YEAR);
+		out.put("lastYear", (double) last);
+		out.put("world", worldValues);
+		out.put("countries", countries);
+		Path target = Path.of("src", "main", "resources", "data", "population.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote population for %d countries, %d-%d, to %s (%,d KB)%n",
+				countries.size(), POPULATION_FIRST_YEAR, last, target, Files.size(target) / 1024);
+	}
+
+	// ------------------------------------------------------------------ time zones and historical borders
+
+	/**
+	 * Writes static/data/timezones.json: Natural Earth's time zones (public domain), land and sea, with the
+	 * standard offset from UTC, a label and example places. Natural Earth's zone names (tz_name1st) are left
+	 * out: one name covers places with different daylight-saving rules (the UTC-5 zone is tagged New York but
+	 * also covers Colombia and Peru), so the map shows standard time from the offset instead.
+	 */
+	@SuppressWarnings("unchecked")
+	static void prepareTimeZones() throws Exception {
+		Map<String, Object> zones = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_time_zones.geojson"));
+		List<Object> features = new ArrayList<>();
+		for (Object f : (List<Object>) zones.get("features")) {
+			Map<String, Object> feature = (Map<String, Object>) f;
+			Map<String, Object> props = (Map<String, Object>) feature.get("properties");
+			Object geometry = simplifyGeometry((Map<String, Object>) feature.get("geometry"), 0.03, 3);
+			if (geometry == null || !(props.get("zone") instanceof Number zone)) {
+				continue;
+			}
+			Map<String, Object> keep = new LinkedHashMap<>();
+			keep.put("zone", zone.doubleValue());
+			keep.put("label", str(props, "time_zone"));
+			keep.put("places", blankToNull(str(props, "places")));
+			features.add(Map.of("type", "Feature", "properties", keep, "geometry", geometry));
+		}
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("type", "FeatureCollection");
+		out.put("source", "Natural Earth " + NATURAL_EARTH_VERSION + " ne_10m_time_zones (public domain), simplified by scripts/PrepareMapData.java");
+		out.put("features", features);
+		Path target = Path.of("src", "main", "resources", "static", "data", "timezones.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %d time zones to %s (%,d KB)%n", features.size(), target, Files.size(target) / 1024);
+	}
+
+	static final String CSHAPES_URL = "https://icr.ethz.ch/data/cshapes/CShapes-2.0.geojson";
+
+	/**
+	 * Writes static/data/borders-history.json from CShapes 2.0 (Schvitz, Rüegger, Girardin, Cederman, Weidmann
+	 * and Gleditsch, 2022; ETH Zürich): every state's and dependent territory's borders from 1886 to 2019, each
+	 * version with the dates it was in force. Licensed CC BY-NC-SA 4.0, so the processed file carries the same
+	 * licence. Outlines are simplified (~3 km) for a world map; 1.2 million points become a few hundred thousand.
+	 */
+	@SuppressWarnings("unchecked")
+	static void prepareHistoricalBorders() throws Exception {
+		Map<String, Object> cshapes = (Map<String, Object>) Json.parse(download(CSHAPES_URL));
+		List<Map<String, Object>> features = new ArrayList<>();
+		Map<String, String[]> latestCapital = new LinkedHashMap<>(); // gwcode -> [last day, lon, lat]
+		for (Object f : (List<Object>) cshapes.get("features")) {
+			Map<String, Object> feature = (Map<String, Object>) f;
+			Map<String, Object> props = (Map<String, Object>) feature.get("properties");
+			Object geometry = simplifyGeometry((Map<String, Object>) feature.get("geometry"), 0.03, 3);
+			if (geometry == null) {
+				continue;
+			}
+			Map<String, Object> keep = new LinkedHashMap<>();
+			keep.put("name", str(props, "cntry_name"));
+			keep.put("from", date(props, "gws"));
+			keep.put("to", date(props, "gwe")); // the last day these borders were in force
+			keep.put("capital", blankToNull(str(props, "capname")));
+			keep.put("gwcode", props.get("gwcode"));
+			keep.put("key", ((Number) props.get("gwcode")).intValue() + ":" + keep.get("from")); // one version of one state
+			features.add(Map.of("type", "Feature", "properties", keep, "geometry", geometry));
+			// the newest capital of each state, to find the country it is today
+			String gw = String.valueOf(((Number) props.get("gwcode")).intValue());
+			String[] latest = latestCapital.get(gw);
+			if (latest == null || ((String) keep.get("to")).compareTo(latest[0]) > 0) {
+				latestCapital.put(gw, new String[] { (String) keep.get("to"), String.valueOf(props.get("caplong")), String.valueOf(props.get("caplat")) });
+			}
+		}
+		features.sort((a, b) -> ((String) ((Map<String, Object>) a.get("properties")).get("from"))
+				.compareTo((String) ((Map<String, Object>) b.get("properties")).get("from")));
+
+		// today's country for each state: the one holding its most recent capital (the GDR's East Berlin -> DE)
+		List<Object> today = features(Path.of("src", "main", "resources", "static", "data", "countries-50m.json"));
+		Map<String, String> successors = new TreeMap<>();
+		latestCapital.forEach((gw, cap) -> {
+			double lon = Double.parseDouble(cap[1]);
+			double lat = Double.parseDouble(cap[2]);
+			for (Object f : today) {
+				String iso = str(properties(f), "iso");
+				if (iso != null && contains(((Map<String, Object>) f).get("geometry"), lon, lat)) {
+					successors.put(gw, iso);
+					break;
+				}
+			}
+		});
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("type", "FeatureCollection");
+		out.put("source", "CShapes 2.0 (Schvitz et al. 2022, ETH Zürich, icr.ethz.ch/data/cshapes), simplified by scripts/PrepareMapData.java");
+		out.put("license", "CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/)");
+		out.put("successors", successors);
+		out.put("regimes", regimes());
+		out.put("features", features);
+		Path target = Path.of("src", "main", "resources", "static", "data", "borders-history.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %d border versions (1886-2019) to %s (%,d KB)%n", features.size(), target, Files.size(target) / 1024);
+	}
+
+	/**
+	 * What some states were called in each period. CShapes keeps one code and one name per state across regime
+	 * changes ("Russia (Soviet Union)" from 1886 to 1991), so for the best-known cases this names the state of
+	 * the time and links it to its Wikipedia article. Each entry: the day the name stops applying (exclusive;
+	 * "9999" for open-ended) and the English Wikipedia title. States not listed keep CShapes' name.
+	 */
+	static final Map<Integer, String[][]> HISTORICAL_STATES = Map.ofEntries(
+			Map.entry(365, new String[][] { { "1917-11-07", "Russian Empire" }, { "1922-12-30", "Russian Soviet Federative Socialist Republic" },
+					{ "1991-12-26", "Soviet Union" }, { "9999", "Russia" } }),
+			Map.entry(255, new String[][] { { "1918-11-09", "German Empire" }, { "1933-01-30", "Weimar Republic" }, { "9999", "Nazi Germany" } }),
+			Map.entry(260, new String[][] { { "1990-10-03", "West Germany" }, { "9999", "Germany" } }),
+			Map.entry(265, new String[][] { { "9999", "East Germany" } }),
+			Map.entry(640, new String[][] { { "1922-11-01", "Ottoman Empire" }, { "9999", "Turkey" } }),
+			Map.entry(300, new String[][] { { "9999", "Austria-Hungary" } }),
+			Map.entry(345, new String[][] { { "1941-04-17", "Kingdom of Yugoslavia" }, { "1992-04-27", "Socialist Federal Republic of Yugoslavia" },
+					{ "2003-02-04", "Federal Republic of Yugoslavia" }, { "9999", "Serbia and Montenegro" } }),
+			Map.entry(315, new String[][] { { "9999", "Czechoslovakia" } }),
+			Map.entry(710, new String[][] { { "1912-02-12", "Qing dynasty" }, { "1949-10-01", "Republic of China (1912–1949)" }, { "9999", "China" } }),
+			Map.entry(740, new String[][] { { "1947-05-03", "Empire of Japan" }, { "9999", "Japan" } }),
+			Map.entry(325, new String[][] { { "1946-06-10", "Kingdom of Italy" }, { "9999", "Italy" } }),
+			Map.entry(730, new String[][] { { "1897-10-12", "Joseon" }, { "9999", "Korean Empire" } }),
+			Map.entry(750, new String[][] { { "1947-08-15", "British Raj" }, { "9999", "India" } }),
+			Map.entry(630, new String[][] { { "1925-12-15", "Qajar Iran" }, { "1979-02-11", "Pahlavi Iran" }, { "9999", "Iran" } }),
+			Map.entry(678, new String[][] { { "9999", "North Yemen" } }),
+			Map.entry(680, new String[][] { { "9999", "South Yemen" } }),
+			Map.entry(816, new String[][] { { "1976-07-02", "North Vietnam" }, { "9999", "Vietnam" } }),
+			Map.entry(817, new String[][] { { "9999", "South Vietnam" } }),
+			Map.entry(2, new String[][] { { "9999", "United States" } }),
+			Map.entry(200, new String[][] { { "9999", "United Kingdom" } }));
+
+	/**
+	 * {gwcode: [[until, title, wikidata id], ...]} from {@link #HISTORICAL_STATES}, with each Wikipedia title's
+	 * Wikidata id looked up (so the app can fetch a summary and match events).
+	 */
+	@SuppressWarnings("unchecked")
+	static Map<String, Object> regimes() throws IOException, InterruptedException {
+		List<String> titles = HISTORICAL_STATES.values().stream().flatMap(java.util.Arrays::stream).map(r -> r[1]).distinct().toList();
+		Map<String, String> qids = new LinkedHashMap<>();
+		for (int i = 0; i < titles.size(); i += 40) {
+			String batch = String.join("|", titles.subList(i, Math.min(titles.size(), i + 40)));
+			Map<String, Object> answer = (Map<String, Object>) Json.parse(download("https://en.wikipedia.org/w/api.php?action=query&prop=pageprops"
+					+ "&ppprop=wikibase_item&redirects=1&format=json&titles=" + java.net.URLEncoder.encode(batch, StandardCharsets.UTF_8)));
+			Map<String, Object> query = (Map<String, Object>) answer.get("query");
+			Map<String, String> renamed = new LinkedHashMap<>(); // redirects and normalised titles
+			for (String key : List.of("normalized", "redirects")) {
+				if (query.get(key) instanceof List<?> list) {
+					for (Object o : list) {
+						Map<String, Object> m = (Map<String, Object>) o;
+						renamed.put(str(m, "to"), str(m, "from"));
+					}
+				}
+			}
+			for (Object page : ((Map<String, Object>) query.get("pages")).values()) {
+				Map<String, Object> p = (Map<String, Object>) page;
+				if (p.get("pageprops") instanceof Map<?, ?> props) {
+					String title = str(p, "title");
+					qids.put(renamed.getOrDefault(title, title), (String) props.get("wikibase_item"));
+				}
+			}
+		}
+		Map<String, Object> out = new TreeMap<>();
+		HISTORICAL_STATES.forEach((gw, periods) -> {
+			List<Object> list = new ArrayList<>();
+			for (String[] r : periods) {
+				if (qids.get(r[1]) == null) {
+					System.out.println("  No Wikipedia article found for \"" + r[1] + "\"");
+				}
+				list.add(java.util.Arrays.asList(r[0], r[1], qids.get(r[1])));
+			}
+			out.put(String.valueOf(gw), list);
+		});
+		return out;
+	}
+
+	/** Whether a GeoJSON Polygon or MultiPolygon contains a point (even-odd rule, holes included). */
+	@SuppressWarnings("unchecked")
+	static boolean contains(Object geometry, double lon, double lat) {
+		Map<String, Object> g = (Map<String, Object>) geometry;
+		List<Object> polygons = "Polygon".equals(g.get("type")) ? List.of(g.get("coordinates")) : (List<Object>) g.get("coordinates");
+		boolean inside = false;
+		for (Object polygon : polygons) {
+			for (Object ring : (List<Object>) polygon) {
+				List<Object> pts = (List<Object>) ring;
+				for (int i = 0, j = pts.size() - 1; i < pts.size(); j = i++) {
+					List<Object> a = (List<Object>) pts.get(i);
+					List<Object> b = (List<Object>) pts.get(j);
+					double ax = ((Number) a.get(0)).doubleValue(), ay = ((Number) a.get(1)).doubleValue();
+					double bx = ((Number) b.get(0)).doubleValue(), by = ((Number) b.get(1)).doubleValue();
+					if ((ay > lat) != (by > lat) && lon < (bx - ax) * (lat - ay) / (by - ay) + ax) {
+						inside = !inside;
+					}
+				}
+			}
+		}
+		return inside;
+	}
+
+	// ------------------------------------------------------------------ notable historical events
+
+	/** Wikidata classes of events worth a line on the timeline, grouped under the kind shown in the panel. */
+	static final Map<String, String> EVENT_KINDS = Map.ofEntries(
+			Map.entry("Q198", "war"), Map.entry("Q8465", "civil war"), Map.entry("Q103495", "war"), Map.entry("Q1006311", "war of independence"),
+			Map.entry("Q10931", "revolution"), Map.entry("Q124734", "rebellion"), Map.entry("Q6107280", "rebellion"),
+			Map.entry("Q45382", "coup"), Map.entry("Q3449092", "coup"), Map.entry("Q4460509", "coup"),
+			Map.entry("Q194465", "annexation"), Map.entry("Q188686", "occupation"), Map.entry("Q467011", "invasion"),
+			Map.entry("Q1464916", "independence"), Map.entry("Q37055", "independence"), Map.entry("Q1219394", "independence referendum"),
+			Map.entry("Q687031", "secession"), Map.entry("Q625298", "peace treaty"), Map.entry("Q107706", "armistice"),
+			Map.entry("Q7755", "constitution"), Map.entry("Q41397", "genocide"),
+			Map.entry("Q864113", "proxy war"), Map.entry("Q7883019", "war"), Map.entry("Q1384277", "military expedition"));
+	/** Only events with articles in at least this many Wikipedias: a rough measure of how notable they are. */
+	static final int EVENT_MIN_SITELINKS = 10;
+
+	/**
+	 * Writes static/data/history-events.json for the country panel's "In 1956" list: notable wars,
+	 * revolutions, coups, annexations and occupations, independence, treaties and constitutions from 1886 to
+	 * 2019, from Wikidata (CC0). Each event names the countries involved (P17 country, P710 participant, P1001
+	 * jurisdiction) both as today's ISO codes, where the item is a present-day country, and as Wikidata ids
+	 * (for historical states such as the Soviet Union).
+	 */
+	static void prepareHistoryEvents() throws Exception {
+		Map<String, Object[]> events = new LinkedHashMap<>(); // qid -> [label, kind, start, end, isos, qids]
+		for (var kind : EVENT_KINDS.entrySet()) {
+			String query = "SELECT ?e ?eLabel ?start ?end ?country ?iso WHERE {"
+					+ " ?e wdt:P31 wd:" + kind.getKey() + " ; wikibase:sitelinks ?links ."
+					+ " FILTER(?links >= " + EVENT_MIN_SITELINKS + ")"
+					+ " OPTIONAL { ?e wdt:P580 ?s1 } OPTIONAL { ?e wdt:P585 ?s2 } OPTIONAL { ?e wdt:P571 ?s3 }"
+					+ " BIND(COALESCE(?s1, ?s2, ?s3) AS ?start) FILTER(BOUND(?start) && YEAR(?start) >= 1886 && YEAR(?start) <= 2019)"
+					+ " OPTIONAL { ?e wdt:P582 ?end }"
+					// a participant such as the "French Fourth Republic" has no ISO code itself: follow its own
+					// country, or what replaced it, to one (France)
+					+ " OPTIONAL { ?e wdt:P17|wdt:P710|wdt:P1001 ?country ."
+					+ "   OPTIONAL { ?country wdt:P297|wdt:P17/wdt:P297|wdt:P1366/wdt:P297 ?iso } }"
+					+ " SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". } }";
+			int before = events.size();
+			for (Map<String, String> row : sparql(query)) {
+				String qid = qid(row.get("e"));
+				String label = row.get("eLabel");
+				if (label == null || label.matches("Q\\d+")) {
+					continue; // no English name
+				}
+				Object[] e = events.computeIfAbsent(qid, k -> new Object[] { label, kind.getValue(), row.get("start").substring(0, 10),
+						row.get("end") == null ? null : row.get("end").substring(0, 10), new java.util.TreeSet<String>(), new java.util.TreeSet<String>() });
+				@SuppressWarnings("unchecked")
+				Set<String> isos = (Set<String>) e[4];
+				@SuppressWarnings("unchecked")
+				Set<String> qids = (Set<String>) e[5];
+				if (row.get("iso") != null && row.get("iso").matches("[A-Z]{2}")) {
+					isos.add(row.get("iso"));
+				}
+				if (row.get("country") != null) {
+					qids.add(qid(row.get("country")));
+				}
+			}
+			System.out.printf("  %s (%s): %d events%n", kind.getValue(), kind.getKey(), events.size() - before);
+		}
+		List<Object> rows = new ArrayList<>();
+		events.entrySet().stream()
+				.filter(e -> !((Set<?>) e.getValue()[4]).isEmpty() || !((Set<?>) e.getValue()[5]).isEmpty())
+				.sorted(java.util.Comparator.comparing(e -> (String) e.getValue()[2]))
+				.forEach(e -> {
+					Object[] v = e.getValue();
+					rows.add(java.util.Arrays.asList(e.getKey(), v[0], v[1], v[2], v[3], new ArrayList<>((Set<?>) v[4]), new ArrayList<>((Set<?>) v[5])));
+				});
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "Wikidata (CC0): events with articles in at least " + EVENT_MIN_SITELINKS + " Wikipedias, fetched "
+				+ LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("fields", List.of("qid", "name", "kind", "start", "end", "isos", "qids"));
+		out.put("events", rows);
+		Path target = Path.of("src", "main", "resources", "static", "data", "history-events.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d events to %s (%,d KB)%n", rows.size(), target, Files.size(target) / 1024);
+	}
+
+	/** CShapes keeps dates as year, month and day columns (e.g. gwsyear, gwsmonth, gwsday): "1959-01-03". */
+	static String date(Map<String, Object> props, String prefix) {
+		int year = ((Number) props.get(prefix + "year")).intValue();
+		int month = ((Number) props.get(prefix + "month")).intValue();
+		int day = ((Number) props.get(prefix + "day")).intValue();
+		return String.format(Locale.ROOT, "%04d-%02d-%02d", year, month, day);
+	}
+
+	// ------------------------------------------------------------------ flags
+
+	static final String WIKIDATA_SPARQL = "https://query.wikidata.org/sparql";
+
+	/**
+	 * Writes static/data/flags.json for the country panel. Run after "borders" and "places".
+	 * <ul>
+	 * <li>{@code flags}: the Wikimedia Commons file of the flag (Wikidata property P41) of every country,
+	 * state/province, region and city in the prepared files that has one, keyed by Wikidata id.</li>
+	 * <li>{@code parents}: for states and provinces, the regions they sit in (P131, up to two levels, flagged
+	 * ones only, nearest first), e.g. Highland -> Scotland, Las Palmas -> Canary Islands. Countries are left
+	 * out: the panel already shows the country.</li>
+	 * <li>{@code names}: those regions' English names and what they are, e.g. ["Canary Islands",
+	 * "autonomous community of Spain"].</li>
+	 * <li>{@code groups}: the search index's groupings (e.g. "GB|Scotland") matched to their Wikidata id.</li>
+	 * </ul>
+	 */
+	@SuppressWarnings("unchecked")
+	static void prepareFlags() throws Exception {
+		Path dir = Path.of("src", "main", "resources", "static", "data");
+		Set<String> countryIds = new LinkedHashSet<>();
+		for (Object f : features(dir.resolve("countries-50m.json"))) {
+			addIfId(countryIds, str(properties(f), "wikidata"));
+		}
+		Map<String, String> subdivisionIso = new LinkedHashMap<>();
+		for (Object f : features(dir.resolve("subdivisions.json"))) {
+			String q = str(properties(f), "wikidata");
+			if (q != null && q.matches("Q\\d+")) {
+				subdivisionIso.put(q, str(properties(f), "iso"));
+			}
+		}
+		Set<String> all = new LinkedHashSet<>(countryIds);
+		all.addAll(subdivisionIso.keySet());
+		Map<String, String> groupIso = new LinkedHashMap<>(); // "GB|Scotland" -> "GB"
+		Map<String, Object> index = (Map<String, Object>) Json.parse(Files.readString(dir.resolve("places.json")));
+		for (Object p : (List<Object>) index.get("places")) {
+			List<Object> place = (List<Object>) p;
+			if (place.size() > 10 && place.get(10) instanceof String q) {
+				addIfId(all, q);
+			}
+			if (place.get(3) instanceof String code && code.startsWith("group:")) {
+				groupIso.put(code.substring("group:".length()), (String) place.get(4));
+			}
+		}
+
+		Map<String, String> flags = new TreeMap<>();
+		List<String> ids = new ArrayList<>(all);
+		for (int i = 0; i < ids.size(); i += 300) {
+			List<String> batch = ids.subList(i, Math.min(ids.size(), i + 300));
+			for (Map<String, String> row : sparql("SELECT ?item ?flag WHERE { VALUES ?item { " + values(batch) + " } ?item wdt:P41 ?flag . }")) {
+				flags.putIfAbsent(qid(row.get("item")), commonsFile(row.get("flag")));
+			}
+			System.out.printf("  flags: %,d of %,d places checked, %,d flags%n", Math.min(ids.size(), i + 300), ids.size(), flags.size());
+		}
+
+		Map<String, List<String>> parents = new TreeMap<>();
+		Map<String, List<String>> names = new TreeMap<>();
+		Map<String, String> parentIso = new LinkedHashMap<>(); // a region -> the country of a state inside it
+		Set<String> level = new LinkedHashSet<>(subdivisionIso.keySet());
+		Set<String> seen = new LinkedHashSet<>(level);
+		for (int depth = 0; depth < 2 && !level.isEmpty(); depth++) {
+			Set<String> next = new LinkedHashSet<>();
+			List<String> items = new ArrayList<>(level);
+			for (int i = 0; i < items.size(); i += 200) {
+				List<String> batch = items.subList(i, Math.min(items.size(), i + 200));
+				String query = "SELECT ?item ?parent ?parentLabel ?flag ?kindLabel WHERE { VALUES ?item { " + values(batch) + " }"
+						+ " ?item wdt:P131 ?parent . ?parent wdt:P41 ?flag . OPTIONAL { ?parent wdt:P31 ?kind . }"
+						+ " SERVICE wikibase:label { bd:serviceParam wikibase:language \"en\". } }";
+				for (Map<String, String> row : sparql(query)) {
+					String item = qid(row.get("item"));
+					String parent = qid(row.get("parent"));
+					if (parent == null || countryIds.contains(parent) || parent.equals(item)) {
+						continue;
+					}
+					List<String> list = parents.computeIfAbsent(item, k -> new ArrayList<>());
+					if (!list.contains(parent)) {
+						list.add(parent);
+					}
+					flags.putIfAbsent(parent, commonsFile(row.get("flag")));
+					String label = row.get("parentLabel");
+					if (label != null && !label.matches("Q\\d+")) {
+						names.putIfAbsent(parent, List.of(label, firstNonBlank(row.get("kindLabel"), "region")));
+					}
+					String iso = subdivisionIso.getOrDefault(item, parentIso.get(item));
+					if (iso != null) {
+						parentIso.putIfAbsent(parent, iso);
+					}
+					if (seen.add(parent)) {
+						next.add(parent);
+					}
+				}
+			}
+			System.out.printf("  regions, level %d: %,d with a flagged region above them%n", depth + 1, parents.size());
+			level = next;
+		}
+
+		Map<String, String> groups = new TreeMap<>();
+		groupIso.forEach((key, iso) -> {
+			String name = key.substring(key.indexOf('|') + 1);
+			names.forEach((q, label) -> {
+				if (label.get(0).equalsIgnoreCase(name) && iso != null && iso.equals(parentIso.get(q))) {
+					groups.putIfAbsent(key, q);
+				}
+			});
+		});
+
+		Map<String, Object> out = new LinkedHashMap<>();
+		out.put("source", "Wikidata (CC0): flag images (P41) on Wikimedia Commons and the regions places sit in (P131); "
+				+ "fetched " + LocalDate.now() + " by scripts/PrepareMapData.java");
+		out.put("flags", flags);
+		out.put("parents", parents);
+		out.put("names", names);
+		out.put("groups", groups);
+		Path target = dir.resolve("flags.json");
+		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d flags, %,d region links and %,d groups to %s (%,d KB)%n",
+				flags.size(), parents.size(), groups.size(), target, Files.size(target) / 1024);
+	}
+
+	@SuppressWarnings("unchecked")
+	static List<Object> features(Path file) throws IOException {
+		return (List<Object>) ((Map<String, Object>) Json.parse(Files.readString(file))).get("features");
+	}
+
+	@SuppressWarnings("unchecked")
+	static Map<String, Object> properties(Object feature) {
+		return (Map<String, Object>) ((Map<String, Object>) feature).get("properties");
+	}
+
+	static void addIfId(Set<String> ids, String q) {
+		if (q != null && q.matches("Q\\d+")) {
+			ids.add(q);
+		}
+	}
+
+	static String values(List<String> ids) {
+		return String.join(" ", ids.stream().map(q -> "wd:" + q).toList());
+	}
+
+	/** "http://www.wikidata.org/entity/Q90" -> "Q90" */
+	static String qid(String uri) {
+		return uri == null ? null : uri.substring(uri.lastIndexOf('/') + 1);
+	}
+
+	/** "http://commons.wikimedia.org/wiki/Special:FilePath/Flag%20of%20Texas.svg" -> "Flag of Texas.svg" */
+	static String commonsFile(String uri) {
+		String name = uri.substring(uri.indexOf("Special:FilePath/") + "Special:FilePath/".length());
+		return java.net.URLDecoder.decode(name.replace("+", "%2B"), StandardCharsets.UTF_8);
+	}
+
+	/** Runs a SPARQL query on Wikidata (POST, so long VALUES lists fit) and returns each row's values by column. */
+	@SuppressWarnings("unchecked")
+	static List<Map<String, String>> sparql(String query) throws IOException, InterruptedException {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(WIKIDATA_SPARQL))
+				.header("User-Agent", USER_AGENT)
+				.header("Accept", "application/sparql-results+json")
+				.header("Content-Type", "application/x-www-form-urlencoded")
+				.timeout(Duration.ofSeconds(120))
+				.POST(HttpRequest.BodyPublishers.ofString("query=" + java.net.URLEncoder.encode(query, StandardCharsets.UTF_8)))
+				.build();
+		HttpResponse<String> response = HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+		for (int attempt = 2; attempt <= 4 && (response.statusCode() == 429 || response.statusCode() >= 500); attempt++) {
+			System.out.println("  Wikidata answered HTTP " + response.statusCode() + "; waiting, then trying again");
+			Thread.sleep(10_000L * attempt);
+			response = HTTP.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+		}
+		if (response.statusCode() != 200) {
+			throw new IOException("Wikidata answered HTTP " + response.statusCode());
+		}
+		Thread.sleep(300); // be gentle with a free public service
+		List<Map<String, String>> rows = new ArrayList<>();
+		Map<String, Object> results = (Map<String, Object>) ((Map<String, Object>) Json.parse(response.body())).get("results");
+		for (Object b : (List<Object>) results.get("bindings")) {
+			Map<String, String> row = new LinkedHashMap<>();
+			((Map<String, Object>) b).forEach((column, cell) -> row.put(column, (String) ((Map<String, Object>) cell).get("value")));
+			rows.add(row);
+		}
+		return rows;
 	}
 
 	// ------------------------------------------------------------------ subdivisions and the search gazetteer
@@ -98,7 +930,8 @@ public class PrepareMapData {
 			double[] box = bbox(((Map<String, Object>) f).get("geometry"));
 			String code = str(props, "code");
 			countryNames.put(code, str(props, "name"));
-			places.add(place(str(props, "name"), "country", "", code, str(props, "iso"), center(box), box, 0));
+			places.add(withWikidata(place(str(props, "name"), "country", "", code, str(props, "iso"), center(box), box, 0),
+					str(props, "wikidata")));
 		}
 
 		// subdivisions (admin level 1): outlines for the map, plus search entries for each and for their regions
@@ -156,7 +989,7 @@ public class PrepareMapData {
 
 			double[] box = bbox(geometry);
 			String parent = (unit != null ? unit + ", " : region != null ? region + ", " : "") + country;
-			places.add(place(name, kindOf(type), parent, code, iso, center(box), box, 2));
+			places.add(withWikidata(place(name, kindOf(type), parent, code, iso, center(box), box, 2), (String) keep.get("wikidata")));
 			for (String group : new String[] { unit, region }) {
 				if (group != null) {
 					String key = iso + "|" + group;
@@ -178,9 +1011,11 @@ public class PrepareMapData {
 		});
 
 		// cities
-		Map<String, Object> cities = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_populated_places_simple.geojson"));
+		// the full file rather than "_simple", which leaves out the Wikidata ids (used to find city flags)
+		Map<String, Object> cities = (Map<String, Object>) Json.parse(download(NE_URL + "ne_10m_populated_places.geojson"));
 		for (Object f : (List<Object>) cities.get("features")) {
-			Map<String, Object> props = (Map<String, Object>) ((Map<String, Object>) f).get("properties");
+			Map<String, Object> props = new LinkedHashMap<>(); // this file uses UPPERCASE property names
+			((Map<String, Object>) ((Map<String, Object>) f).get("properties")).forEach((k, v) -> props.put(k.toLowerCase(Locale.ROOT), v));
 			List<Object> xy = (List<Object>) ((Map<String, Object>) ((Map<String, Object>) f).get("geometry")).get("coordinates");
 			String name = firstNonBlank(str(props, "nameascii"), str(props, "name"));
 			String display = firstNonBlank(str(props, "name"), name);
@@ -191,9 +1026,9 @@ public class PrepareMapData {
 			String state = firstNonBlank(str(props, "adm1name"));
 			String country = firstNonBlank(str(props, "adm0name"));
 			String parent = state == null ? (country == null ? "" : country) : country == null ? state : state + ", " + country;
-			places.add(place(display, kind, parent, null, iso != null && iso.matches("[A-Z]{2}") ? iso : null,
+			places.add(withWikidata(place(display, kind, parent, null, iso != null && iso.matches("[A-Z]{2}") ? iso : null,
 					new double[] { round(((Number) xy.get(0)).doubleValue(), 3), round(((Number) xy.get(1)).doubleValue(), 3) },
-					null, kind.equals("capital city") ? 3 : 4, (long) pop));
+					null, kind.equals("capital city") ? 3 : 4, (long) pop), str(props, "wikidataid")));
 		}
 
 		// geographic features
@@ -206,7 +1041,7 @@ public class PrepareMapData {
 
 		StringBuilder index = new StringBuilder();
 		index.append("{\"source\":").append(Json.quote("Natural Earth " + NATURAL_EARTH_VERSION + " (public domain), indexed by scripts/PrepareMapData.java"))
-				.append(",\"fields\":[\"name\",\"kind\",\"parent\",\"code\",\"iso\",\"lon\",\"lat\",\"bbox\",\"rank\",\"population\"]")
+				.append(",\"fields\":[\"name\",\"kind\",\"parent\",\"code\",\"iso\",\"lon\",\"lat\",\"bbox\",\"rank\",\"population\",\"wikidata\"]")
 				.append(",\"places\":[");
 		for (int i = 0; i < places.size(); i++) {
 			if (i > 0) {
@@ -319,7 +1154,16 @@ public class PrepareMapData {
 		p.add(box == null ? null : List.of(round(box[0], 2), round(box[1], 2), round(box[2], 2), round(box[3], 2)));
 		p.add((double) rank);
 		p.add((double) population);
+		p.add(null); // Wikidata id, where known (see withWikidata)
 		return p;
+	}
+
+	/** Sets a place's Wikidata id (e.g. "Q90" for Paris), used to look up its flag. */
+	static List<Object> withWikidata(List<Object> place, String wikidata) {
+		if (wikidata != null && wikidata.matches("Q\\d+")) {
+			place.set(place.size() - 1, wikidata);
+		}
+		return place;
 	}
 
 	@SuppressWarnings("unchecked")

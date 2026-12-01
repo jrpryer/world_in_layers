@@ -135,12 +135,15 @@ public class NewsImpactLayer implements DataLayer {
 	@Override
 	public Optional<CountrySection> countrySection(String iso, LayerQuery query) {
 		Window window = window(query);
-		List<StoryRow> rows = stories.recentForCountry(iso, window.from(), window.to(), PANEL_STORIES);
+		// with a state, region or city picked, only the stories that mention it
+		List<String> focus = query.focus();
+		List<StoryRow> rows = stories.recentForCountry(iso, window.from(), window.to(), PANEL_STORIES, focus);
 		Instant now = clock.instant();
+		String about = focus.isEmpty() ? "" : " mentioning " + focus.getFirst();
 		List<Row> lines = rows.isEmpty()
-				? List.of(new Row("No stories collected " + window.description(), ""))
+				? List.of(new Row((focus.isEmpty() ? "No stories collected " : "No stories" + about + " ") + window.description(), ""))
 				: rows.stream().map(s -> new Row(s.title(), describe(s, now, query.isPresent()), s.url())).toList();
-		return Optional.of(new CountrySection(DESCRIPTOR.id(), "News " + window.description(), lines, SOURCE));
+		return Optional.of(new CountrySection(DESCRIPTOR.id(), "News" + about + " " + window.description(), lines, SOURCE));
 	}
 
 	static String describe(StoryRow s, Instant now, boolean relative) {

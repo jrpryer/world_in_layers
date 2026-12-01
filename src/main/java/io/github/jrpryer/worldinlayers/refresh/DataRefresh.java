@@ -10,6 +10,8 @@ import java.util.concurrent.locks.ReentrantLock;
 import io.github.jrpryer.worldinlayers.layers.LayerUnavailableException;
 import io.github.jrpryer.worldinlayers.layers.currency.ExchangeRates;
 import io.github.jrpryer.worldinlayers.layers.earthquakes.EarthquakesLayer;
+import io.github.jrpryer.worldinlayers.layers.hazards.StormsLayer;
+import io.github.jrpryer.worldinlayers.layers.hazards.WildfiresLayer;
 import io.github.jrpryer.worldinlayers.news.NewsIngestion;
 import io.github.jrpryer.worldinlayers.news.NewsStatus;
 import io.github.jrpryer.worldinlayers.news.gdelt.GdeltIngester;
@@ -71,6 +73,8 @@ public class DataRefresh {
 	private final NewsIngestion ingestion;
 	private final NewsStatus newsStatus;
 	private final EarthquakesLayer earthquakes;
+	private final StormsLayer storms;
+	private final WildfiresLayer fires;
 	private final ExchangeRates rates;
 	private final boolean newsCollection;
 	private final Clock clock;
@@ -79,17 +83,20 @@ public class DataRefresh {
 
 	@Autowired
 	public DataRefresh(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion, NewsStatus newsStatus,
-			EarthquakesLayer earthquakes, ExchangeRates rates, @Value("${news.ingest.enabled:true}") boolean newsCollection) {
-		this(rss, gdelt, ingestion, newsStatus, earthquakes, rates, newsCollection, Clock.systemUTC());
+			EarthquakesLayer earthquakes, StormsLayer storms, WildfiresLayer fires, ExchangeRates rates,
+			@Value("${news.ingest.enabled:true}") boolean newsCollection) {
+		this(rss, gdelt, ingestion, newsStatus, earthquakes, storms, fires, rates, newsCollection, Clock.systemUTC());
 	}
 
 	DataRefresh(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion, NewsStatus newsStatus,
-			EarthquakesLayer earthquakes, ExchangeRates rates, boolean newsCollection, Clock clock) {
+			EarthquakesLayer earthquakes, StormsLayer storms, WildfiresLayer fires, ExchangeRates rates, boolean newsCollection, Clock clock) {
 		this.rss = rss;
 		this.gdelt = gdelt;
 		this.ingestion = ingestion;
 		this.newsStatus = newsStatus;
 		this.earthquakes = earthquakes;
+		this.storms = storms;
+		this.fires = fires;
 		this.rates = rates;
 		this.newsCollection = newsCollection;
 		this.clock = clock;
@@ -146,6 +153,8 @@ public class DataRefresh {
 			}
 
 			earthquakes.clearRecent();
+			storms.expire(); // the newest storms and this week's fires are fetched again when next shown
+			fires.expire();
 
 			if (!rates.offline()) {
 				rates.expire();

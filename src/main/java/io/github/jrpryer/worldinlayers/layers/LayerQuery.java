@@ -4,6 +4,7 @@ import java.time.Year;
 import java.time.YearMonth;
 import java.time.format.DateTimeParseException;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.UnaryOperator;
@@ -15,8 +16,10 @@ import java.util.function.UnaryOperator;
  * {@code hidden} holds the ids the admin has hidden in this layer. Matching features and rows are removed
  * centrally anyway; a layer checks {@link #isHidden} only where hiding should change what it computes,
  * e.g. leaving a hidden country out of a "most coverage" ranking.
+ * {@code focus} names the place inside the country the visitor picked (a state, region or city), for country
+ * panel sections that can narrow to it, e.g. news that mentions it. Empty means the whole country.
  */
-public record LayerQuery(YearMonth month, Year year, Map<String, String> options, Set<String> hidden) {
+public record LayerQuery(YearMonth month, Year year, Map<String, String> options, Set<String> hidden, List<String> focus) {
 
 	public LayerQuery {
 		if (month != null && year != null) {
@@ -24,6 +27,11 @@ public record LayerQuery(YearMonth month, Year year, Map<String, String> options
 		}
 		options = options == null ? Map.of() : Map.copyOf(options);
 		hidden = hidden == null ? Set.of() : Set.copyOf(hidden);
+		focus = focus == null ? List.of() : List.copyOf(focus);
+	}
+
+	public LayerQuery(YearMonth month, Year year, Map<String, String> options, Set<String> hidden) {
+		this(month, year, options, hidden, List.of());
 	}
 
 	public LayerQuery(YearMonth month, Year year, Map<String, String> options) {
@@ -47,7 +55,12 @@ public record LayerQuery(YearMonth month, Year year, Map<String, String> options
 	}
 
 	public LayerQuery withHidden(Set<String> ids) {
-		return new LayerQuery(month, year, options, ids);
+		return new LayerQuery(month, year, options, ids, focus);
+	}
+
+	/** The same query narrowed to a place inside the country (its name, plus any other spellings). */
+	public LayerQuery withFocus(List<String> names) {
+		return new LayerQuery(month, year, options, hidden, names);
 	}
 
 	/** Parses the {@code at} URL parameter: empty for the present, "YYYY-MM" for a month, "YYYY" for a year. */
