@@ -446,7 +446,7 @@ function setCredits(mode) {
       setCredits(null);
     }
   });
-  // setCredits('arrival');
+  setCredits('hover');
 }
 
 // ------------------------------------------------------------------ borders of the past
