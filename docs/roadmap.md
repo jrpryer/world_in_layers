@@ -216,6 +216,9 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **News impact on by default** (2026-12-03, the user's call): a visit without `layers=` in its link opens
+  with News impact on; a link's own `layers=` (an empty one too) still decides.
+
 - [x] **The globe's detail follows the camera's height** (survey D34, 2026-12-03, the user's report): dragging
   the globe towards the equator no longer brings in roads, names and the close-up map without zooming. MapLibre
   raises its zoom number there at the same height; the style's zooms now move with the latitude to match.

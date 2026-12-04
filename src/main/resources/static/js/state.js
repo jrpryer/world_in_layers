@@ -13,8 +13,9 @@
  *   ?compare=US@20.50/12.00,IN@...   (size comparisons: bright copies of the US and India, moved over Africa)
  *   ?colors=news-impact@2f9e44   (a layer recoloured from its legend: News impact in green)
  */
-// the map opens with no data layers on: the visitor picks what to see (2026-12-01)
-const DEFAULT_LAYERS = [];
+// the map opens with News impact on (the user's call, 2026-12-03; before, with none). A link's own "layers="
+// still wins, an empty one included.
+const DEFAULT_LAYERS = ['news-impact'];
 // the latitude & longitude grid is always drawn, so it isn't part of the base-map state any more
 const DEFAULT_BASE = ['borders'];
 
