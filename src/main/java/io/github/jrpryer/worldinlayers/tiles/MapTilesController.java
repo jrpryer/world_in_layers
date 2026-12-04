@@ -33,7 +33,9 @@ class MapTilesController {
 
 	/**
 	 * {@code GET /tiles/divisions.json}: TileJSON for the globe's countries and regions (see {@link DivisionTiles}),
-	 * or 404 without the archive, and the globe then uses its built-in country shapes.
+	 * or 404 without the archive, and the globe then uses its built-in country shapes. The globe reads only the zoom
+	 * range: behind an HTTPS proxy (the Cloudflare Tunnel) this request arrives over http, so {@code tiles} names
+	 * http, which an https page may not fetch; the globe builds the tile address from its own origin instead.
 	 */
 	@GetMapping("/tiles/divisions.json")
 	ResponseEntity<Map<String, Object>> divisionsTileJson(jakarta.servlet.http.HttpServletRequest request) {

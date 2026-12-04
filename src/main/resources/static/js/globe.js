@@ -41,6 +41,10 @@ const BASE_ZOOM = 6;
 const DETAIL_ZOOM = 9;
 const TILES = `${window.location.origin}/tiles/planet/{z}/{x}/{y}.pbf`;
 const GLYPHS = `${window.location.origin}/tiles/fonts/{fontstack}/{range}.pbf`;
+// the countries and regions (DivisionTiles), also from the page's own origin: the tile index the server writes
+// names the scheme it was reached by, which behind an HTTPS proxy (the Cloudflare Tunnel) is plain http, and an
+// https page may not fetch http tiles (mixed content), so the globe would have no land
+const DIVISION_TILES = `${window.location.origin}/tiles/divisions/{z}/{x}/{y}.pbf`;
 export const DETAIL_ATTRIBUTION = 'Close-up map: © OpenStreetMap contributors, OpenFreeMap';
 
 /** Opacity steps around BASE_ZOOM: Natural Earth out, OpenStreetMap in. */
@@ -276,6 +280,7 @@ export function createGlobe({
    * map's Natural Earth files, faded out under the close-up map.
    */
   let tiled = false;
+  let divisionZooms = { minzoom: 0, maxzoom: 11 }; // the tile file's zoom range, from its index
   const COUNTRIES = () => (tiled ? { source: 'divisions', 'source-layer': 'countries' } : { source: 'countries' });
   const REGIONS = () => (tiled ? { source: 'divisions', 'source-layer': 'regions' } : { source: 'subdivisions' });
   /** The country a shading value is matched by: the tiles' app code, or Natural Earth's ISO code. */
@@ -316,10 +321,14 @@ export function createGlobe({
 
   function create() {
     if (!ready) {
-      const tilesThere = fetch(absolute('/tiles/divisions.json'), { method: 'HEAD' }).then((r) => r.ok, () => false);
-      ready = Promise.all([loadLibrary(), tilesThere]).then(([lib, ok]) => new Promise((resolve) => {
+      // the shapes' tile index: whether the server has the tile file, and its zoom range (null: it hasn't)
+      const tileIndex = fetch(absolute('/tiles/divisions.json')).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+      ready = Promise.all([loadLibrary(), tileIndex]).then(([lib, index]) => new Promise((resolve) => {
         maplibregl = lib;
-        tiled = ok;
+        tiled = Boolean(index);
+        if (index) {
+          divisionZooms = { minzoom: index.minzoom ?? 0, maxzoom: index.maxzoom ?? divisionZooms.maxzoom };
+        }
         const t = getTheme();
         map = new maplibregl.Map({
           container,
@@ -371,7 +380,7 @@ export function createGlobe({
         // the triangles (~130k for the whole globe) and ~85 ms more to cut into tiles: nothing for a GPU.
         ...(tiled
           // countries and regions from this server's tiles (DivisionTiles); hover outlines by feature state on `id`
-          ? { divisions: { type: 'vector', url: absolute('/tiles/divisions.json'), promoteId: { countries: 'id', regions: 'id' } } }
+          ? { divisions: { type: 'vector', tiles: [DIVISION_TILES], ...divisionZooms, promoteId: { countries: 'id', regions: 'id' } } }
           : { countries: { type: 'geojson', data: absolute('/data/countries-50m.json'), tolerance: 0, promoteId: 'code' } }),
         borders: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
         history: { type: 'geojson', data: { type: 'FeatureCollection', features: [] }, tolerance: 0.3 },
