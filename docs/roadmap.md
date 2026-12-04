@@ -216,6 +216,17 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **News impact's story list; a card that folds on phones** (survey D33, 2026-12-03, the user's requests): the
+  layer names the country with the most coverage in one line, then lists every story the Show filter counts,
+  newest first, loading more as it scrolls; a line selects its country and opens the card at its news. Each
+  layer's description sits behind an [i]. On a phone the card folds to its title row and stays folded until
+  unfolded, and the card and the Layers panel are never both open.
+
+- [x] **Disputed borders on state cards** (survey D32, 2026-12-03, the user's request): a picked state, province
+  or region with a disputed border says so on its card, and who with (e.g. Ladakh: Aksai Chin, Xinjiang and
+  Xizang, China). Also fixed: the globe had no land behind the HTTPS site (its shapes tiles were asked for over
+  http).
+
 - [x] **Map and tools polish** (survey D26–D31, 2026-12-01, the user's requests):
   - City, town and airport names on the globe are clickable. Countries and regions come from Overture Maps
     (OpenStreetMap's borders and coastlines) at every zoom.

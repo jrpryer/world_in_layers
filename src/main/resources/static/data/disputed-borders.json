@@ -1,0 +1,684 @@
+{
+  "source" : "Overture Maps Foundation divisions 2026-11-18.0 (ODbL; © OpenStreetMap contributors): border lines marked disputed, by tools/divisions FindDisputedBorders",
+  "regions" : {
+    "213ac006-8228-4b95-8679-a47fd9af36c8" : {
+      "with" : [ {
+        "code" : "5abc8b8b-7170-474a-a23e-a7f3edb93f85",
+        "name" : "Central Serbia",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "2ec66bfa-b6b3-4536-adcb-4b9df3dfa787" : {
+      "with" : [ ]
+    },
+    "4341531e-49f8-42e6-ab3c-08272d24ea55" : {
+      "with" : [ {
+        "code" : "5abc8b8b-7170-474a-a23e-a7f3edb93f85",
+        "name" : "Central Serbia",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "4888b0f7-9579-48c3-9f2d-a22c7b7003a3" : {
+      "with" : [ {
+        "code" : "SR-SI",
+        "name" : "Sipaliwini",
+        "iso" : "SR",
+        "country" : "Suriname"
+      } ]
+    },
+    "4bf4da63-496c-4019-85ca-50345f7de729" : {
+      "with" : [ ]
+    },
+    "4e9431c1-cb15-4c31-bbe5-fd7299450d3d" : {
+      "with" : [ ]
+    },
+    "5abc8b8b-7170-474a-a23e-a7f3edb93f85" : {
+      "with" : [ {
+        "code" : "9f2a42da-692e-4d3b-83c9-4a94acb3afed",
+        "name" : "District of Gjilan",
+        "iso" : "XK",
+        "country" : "Kosovo"
+      }, {
+        "code" : "bf95d3f7-0086-4fab-a737-c1e0a643047f",
+        "name" : "District of Mitrovica",
+        "iso" : "XK",
+        "country" : "Kosovo"
+      }, {
+        "code" : "213ac006-8228-4b95-8679-a47fd9af36c8",
+        "name" : "District of Peja",
+        "iso" : "XK",
+        "country" : "Kosovo"
+      }, {
+        "code" : "4341531e-49f8-42e6-ab3c-08272d24ea55",
+        "name" : "District of Prishtina",
+        "iso" : "XK",
+        "country" : "Kosovo"
+      } ]
+    },
+    "6de4f1dc-7f1e-45d0-bd86-4578d17afbfa" : {
+      "with" : [ {
+        "code" : "CN-XZ",
+        "name" : "Xizang",
+        "iso" : "CN",
+        "country" : "China"
+      } ]
+    },
+    "78210ebe-151f-4614-9619-73087ecfc7d1" : {
+      "with" : [ ]
+    },
+    "9f2a42da-692e-4d3b-83c9-4a94acb3afed" : {
+      "with" : [ {
+        "code" : "5abc8b8b-7170-474a-a23e-a7f3edb93f85",
+        "name" : "Central Serbia",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "AR-Z" : {
+      "with" : [ {
+        "code" : "CL-MA",
+        "name" : "Magallanes and Chilean Antarctica Region",
+        "iso" : "CL",
+        "country" : "Chile"
+      } ]
+    },
+    "BF-08" : {
+      "with" : [ {
+        "code" : "BJ-AK",
+        "name" : "Atakora Department",
+        "iso" : "BJ",
+        "country" : "Benin"
+      } ]
+    },
+    "BJ-AK" : {
+      "with" : [ {
+        "code" : "BF-08",
+        "name" : "East",
+        "iso" : "BF",
+        "country" : "Burkina Faso"
+      } ]
+    },
+    "BR-RS" : {
+      "with" : [ {
+        "code" : "UY-AR",
+        "name" : "Artigas",
+        "iso" : "UY",
+        "country" : "Uruguay"
+      }, {
+        "code" : "UY-RV",
+        "name" : "Rivera",
+        "iso" : "UY",
+        "country" : "Uruguay"
+      } ]
+    },
+    "CL-MA" : {
+      "with" : [ {
+        "code" : "AR-Z",
+        "name" : "Santa Cruz",
+        "iso" : "AR",
+        "country" : "Argentina"
+      } ]
+    },
+    "CN-XJ" : {
+      "with" : [ {
+        "code" : "IN-LA",
+        "name" : "Ladakh",
+        "iso" : "IN",
+        "country" : "India"
+      } ]
+    },
+    "CN-XZ" : {
+      "with" : [ {
+        "code" : "IN-AR",
+        "name" : "Arunachal Pradesh",
+        "iso" : "IN",
+        "country" : "India"
+      }, {
+        "code" : "IN-HP",
+        "name" : "Himachal Pradesh",
+        "iso" : "IN",
+        "country" : "India"
+      }, {
+        "code" : "IN-LA",
+        "name" : "Ladakh",
+        "iso" : "IN",
+        "country" : "India"
+      }, {
+        "code" : "6de4f1dc-7f1e-45d0-bd86-4578d17afbfa",
+        "name" : "South Tibet",
+        "iso" : "IN",
+        "country" : "India"
+      }, {
+        "code" : "IN-UK",
+        "name" : "Uttarakhand",
+        "iso" : "IN",
+        "country" : "India"
+      } ]
+    },
+    "EG-BA" : {
+      "with" : [ ]
+    },
+    "ET-SO" : {
+      "with" : [ {
+        "code" : "SO-BK",
+        "name" : "Bakool",
+        "iso" : "SO",
+        "country" : "Somalia"
+      }, {
+        "code" : "SO-GA",
+        "name" : "Galgaduud",
+        "iso" : "SO",
+        "country" : "Somalia"
+      }, {
+        "code" : "SO-GE",
+        "name" : "Gedo",
+        "iso" : "SO",
+        "country" : "Somalia"
+      }, {
+        "code" : "SO-HI",
+        "name" : "Hiiraan",
+        "iso" : "SO",
+        "country" : "Somalia"
+      }, {
+        "code" : "SO-MU",
+        "name" : "Mudug",
+        "iso" : "SO",
+        "country" : "Somalia"
+      }, {
+        "code" : "SO-NU",
+        "name" : "Nugaal",
+        "iso" : "SO",
+        "country" : "Somalia"
+      } ]
+    },
+    "GY-BA" : {
+      "with" : [ {
+        "code" : "VE-F",
+        "name" : "Bolivar State",
+        "iso" : "VE",
+        "country" : "Venezuela"
+      }, {
+        "code" : "VE-Y",
+        "name" : "Delta Amacuro State",
+        "iso" : "VE",
+        "country" : "Venezuela"
+      } ]
+    },
+    "GY-CU" : {
+      "with" : [ {
+        "code" : "VE-F",
+        "name" : "Bolivar State",
+        "iso" : "VE",
+        "country" : "Venezuela"
+      } ]
+    },
+    "GY-EB" : {
+      "with" : [ {
+        "code" : "SR-SI",
+        "name" : "Sipaliwini",
+        "iso" : "SR",
+        "country" : "Suriname"
+      } ]
+    },
+    "HR-14" : {
+      "with" : [ {
+        "name" : "Hungary",
+        "iso" : "HU",
+        "country" : "Hungary"
+      }, {
+        "code" : "RS-VO",
+        "name" : "Vojvodina",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "HR-16" : {
+      "with" : [ {
+        "code" : "RS-VO",
+        "name" : "Vojvodina",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "IL-D" : {
+      "with" : [ {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "IL-HA" : {
+      "with" : [ {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "IL-JM" : {
+      "with" : [ {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "IL-M" : {
+      "with" : [ {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "IL-Z" : {
+      "with" : [ {
+        "code" : "JO-IR",
+        "name" : "Irbid",
+        "iso" : "JO",
+        "country" : "Jordan"
+      }, {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "IN-AR" : {
+      "with" : [ {
+        "code" : "CN-XZ",
+        "name" : "Xizang",
+        "iso" : "CN",
+        "country" : "China"
+      } ]
+    },
+    "IN-HP" : {
+      "with" : [ {
+        "code" : "CN-XZ",
+        "name" : "Xizang",
+        "iso" : "CN",
+        "country" : "China"
+      } ]
+    },
+    "IN-LA" : {
+      "with" : [ {
+        "code" : "e5545ea4-2f2b-43ee-8a13-2e4c03ec7de2",
+        "name" : "Aksai Chin",
+        "iso" : "CN",
+        "country" : "China"
+      }, {
+        "code" : "CN-XJ",
+        "name" : "Xinjiang",
+        "iso" : "CN",
+        "country" : "China"
+      }, {
+        "code" : "CN-XZ",
+        "name" : "Xizang",
+        "iso" : "CN",
+        "country" : "China"
+      } ]
+    },
+    "IN-UK" : {
+      "with" : [ {
+        "code" : "CN-XZ",
+        "name" : "Xizang",
+        "iso" : "CN",
+        "country" : "China"
+      } ]
+    },
+    "JO-BA" : {
+      "with" : [ {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "JO-IR" : {
+      "with" : [ {
+        "code" : "IL-Z",
+        "name" : "North District",
+        "iso" : "IL",
+        "country" : "Israel"
+      }, {
+        "name" : "Palestine",
+        "iso" : "PS",
+        "country" : "Palestine"
+      } ]
+    },
+    "KE-43" : {
+      "with" : [ {
+        "code" : "SS-EE",
+        "name" : "Eastern Equatoria",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      } ]
+    },
+    "LB-BI" : {
+      "with" : [ {
+        "code" : "SY-RD",
+        "name" : "Rif Dimashq Governorate",
+        "iso" : "SY",
+        "country" : "Syria"
+      }, {
+        "code" : "cc45962c-4f02-4239-88ba-16732bb22908",
+        "name" : "UNDOF",
+        "iso" : "SY",
+        "country" : "Syria"
+      } ]
+    },
+    "LB-NA" : {
+      "with" : [ {
+        "code" : "SY-QU",
+        "name" : "Al-Quneitra Governorate",
+        "iso" : "SY",
+        "country" : "Syria"
+      }, {
+        "code" : "SY-RD",
+        "name" : "Rif Dimashq Governorate",
+        "iso" : "SY",
+        "country" : "Syria"
+      }, {
+        "code" : "cc45962c-4f02-4239-88ba-16732bb22908",
+        "name" : "UNDOF",
+        "iso" : "SY",
+        "country" : "Syria"
+      } ]
+    },
+    "MA-10" : {
+      "with" : [ ]
+    },
+    "MA-11" : {
+      "with" : [ ]
+    },
+    "RS-VO" : {
+      "with" : [ {
+        "code" : "HR-14",
+        "name" : "Osijek-Baranja County",
+        "iso" : "HR",
+        "country" : "Croatia"
+      }, {
+        "code" : "HR-16",
+        "name" : "Vukovar-Srijem County",
+        "iso" : "HR",
+        "country" : "Croatia"
+      }, {
+        "name" : "Hungary",
+        "iso" : "HU",
+        "country" : "Hungary"
+      } ]
+    },
+    "SD-DS" : {
+      "with" : [ {
+        "code" : "SS-BW",
+        "name" : "Western Bahr el Ghazal State",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      } ]
+    },
+    "SD-GK" : {
+      "with" : [ {
+        "code" : "SS-BN",
+        "name" : "Northern Bahr el Ghazal",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      }, {
+        "code" : "e1d06fd4-1e11-4dd9-87da-a2555537a1fe",
+        "name" : "Ruweng Administrative Area",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      }, {
+        "code" : "SS-WR",
+        "name" : "Warrap",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      } ]
+    },
+    "SD-NR" : {
+      "with" : [ ]
+    },
+    "SD-RS" : {
+      "with" : [ ]
+    },
+    "SO-BK" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SO-GA" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SO-GE" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SO-HI" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SO-MU" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SO-NU" : {
+      "with" : [ {
+        "code" : "ET-SO",
+        "name" : "Somali Region",
+        "iso" : "ET",
+        "country" : "Ethiopia"
+      } ]
+    },
+    "SR-SI" : {
+      "with" : [ {
+        "code" : "4888b0f7-9579-48c3-9f2d-a22c7b7003a3",
+        "name" : "Saint-Laurent-du-Maroni",
+        "iso" : "FR",
+        "country" : "France"
+      }, {
+        "code" : "GY-EB",
+        "name" : "East Berbice-Corentyne",
+        "iso" : "GY",
+        "country" : "Guyana"
+      } ]
+    },
+    "SS-BN" : {
+      "with" : [ {
+        "code" : "SD-GK",
+        "name" : "West Kordufan",
+        "iso" : "SD",
+        "country" : "Sudan"
+      } ]
+    },
+    "SS-BW" : {
+      "with" : [ {
+        "code" : "SD-DS",
+        "name" : "South Darfur",
+        "iso" : "SD",
+        "country" : "Sudan"
+      } ]
+    },
+    "SS-EE" : {
+      "with" : [ {
+        "code" : "ae12562a-d090-43a9-86f2-e392e0c3856a",
+        "name" : "Ilemi Triangle",
+        "iso" : "KE",
+        "country" : "Kenya"
+      }, {
+        "code" : "KE-43",
+        "name" : "Turkana County",
+        "iso" : "KE",
+        "country" : "Kenya"
+      } ]
+    },
+    "SS-WR" : {
+      "with" : [ {
+        "code" : "SD-GK",
+        "name" : "West Kordufan",
+        "iso" : "SD",
+        "country" : "Sudan"
+      } ]
+    },
+    "SY-DR" : {
+      "with" : [ {
+        "name" : "Israel",
+        "iso" : "IL",
+        "country" : "Israel"
+      } ]
+    },
+    "SY-QU" : {
+      "with" : [ {
+        "name" : "Israel",
+        "iso" : "IL",
+        "country" : "Israel"
+      }, {
+        "code" : "LB-NA",
+        "name" : "Nabatieh Governorate",
+        "iso" : "LB",
+        "country" : "Lebanon"
+      } ]
+    },
+    "SY-RD" : {
+      "with" : [ {
+        "code" : "LB-BI",
+        "name" : "Beqaa Governorate",
+        "iso" : "LB",
+        "country" : "Lebanon"
+      }, {
+        "code" : "LB-NA",
+        "name" : "Nabatieh Governorate",
+        "iso" : "LB",
+        "country" : "Lebanon"
+      } ]
+    },
+    "TZ-14" : {
+      "with" : [ {
+        "name" : "Malawi",
+        "iso" : "MW",
+        "country" : "Malawi"
+      } ]
+    },
+    "TZ-21" : {
+      "with" : [ {
+        "name" : "Malawi",
+        "iso" : "MW",
+        "country" : "Malawi"
+      } ]
+    },
+    "TZ-29" : {
+      "with" : [ {
+        "name" : "Malawi",
+        "iso" : "MW",
+        "country" : "Malawi"
+      } ]
+    },
+    "UY-AR" : {
+      "with" : [ {
+        "code" : "BR-RS",
+        "name" : "Rio Grande do Sul",
+        "iso" : "BR",
+        "country" : "Brazil"
+      } ]
+    },
+    "UY-RV" : {
+      "with" : [ {
+        "code" : "BR-RS",
+        "name" : "Rio Grande do Sul",
+        "iso" : "BR",
+        "country" : "Brazil"
+      } ]
+    },
+    "VE-F" : {
+      "with" : [ {
+        "code" : "GY-BA",
+        "name" : "Barima-Waini",
+        "iso" : "GY",
+        "country" : "Guyana"
+      }, {
+        "code" : "GY-CU",
+        "name" : "Cuyuni-Mazaruni",
+        "iso" : "GY",
+        "country" : "Guyana"
+      } ]
+    },
+    "VE-Y" : {
+      "with" : [ {
+        "code" : "GY-BA",
+        "name" : "Barima-Waini",
+        "iso" : "GY",
+        "country" : "Guyana"
+      } ]
+    },
+    "a5b419c7-f5cd-4704-ae14-038340771013" : {
+      "with" : [ ]
+    },
+    "ae12562a-d090-43a9-86f2-e392e0c3856a" : {
+      "with" : [ {
+        "code" : "SS-EE",
+        "name" : "Eastern Equatoria",
+        "iso" : "SS",
+        "country" : "S. Sudan"
+      } ]
+    },
+    "bf95d3f7-0086-4fab-a737-c1e0a643047f" : {
+      "with" : [ {
+        "code" : "5abc8b8b-7170-474a-a23e-a7f3edb93f85",
+        "name" : "Central Serbia",
+        "iso" : "RS",
+        "country" : "Serbia"
+      } ]
+    },
+    "cc45962c-4f02-4239-88ba-16732bb22908" : {
+      "with" : [ {
+        "name" : "Israel",
+        "iso" : "IL",
+        "country" : "Israel"
+      }, {
+        "code" : "LB-BI",
+        "name" : "Beqaa Governorate",
+        "iso" : "LB",
+        "country" : "Lebanon"
+      }, {
+        "code" : "LB-NA",
+        "name" : "Nabatieh Governorate",
+        "iso" : "LB",
+        "country" : "Lebanon"
+      } ]
+    },
+    "d6b348cc-026e-4ebb-9b05-48de05d4d42f" : {
+      "with" : [ ]
+    },
+    "e1d06fd4-1e11-4dd9-87da-a2555537a1fe" : {
+      "with" : [ {
+        "code" : "SD-GK",
+        "name" : "West Kordufan",
+        "iso" : "SD",
+        "country" : "Sudan"
+      } ]
+    },
+    "e5545ea4-2f2b-43ee-8a13-2e4c03ec7de2" : {
+      "with" : [ {
+        "code" : "IN-LA",
+        "name" : "Ladakh",
+        "iso" : "IN",
+        "country" : "India"
+      } ]
+    }
+  }
+}

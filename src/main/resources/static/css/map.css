@@ -353,8 +353,39 @@ h1, h2, h3 { margin: 0; }
 .layer.on { background: color-mix(in srgb, var(--control) 70%, transparent); }
 .layer-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .layer-row input { margin: 0; width: 16px; height: 16px; accent-color: var(--accent); }
-.layer-title { flex: 1; font-weight: 600; }
-.layer-desc { margin: 0; color: var(--ink-2); font-size: 12px; }
+.layer-title { font-weight: 600; }
+/* the layer's description, behind a small [i] just after its title (layer-panel.js shows it in .info-box) */
+.info-button {
+  flex: none; width: 16px; height: 16px; margin-right: auto; padding: 0; border: 1px solid var(--hairline); border-radius: 50%;
+  background: transparent; color: var(--muted); font: italic 700 10px/14px Georgia, 'Times New Roman', serif; cursor: help;
+}
+.info-button:hover, .info-button[aria-describedby] { color: var(--ink); border-color: var(--ink-2); background: var(--control-hover); }
+.info-box {
+  position: fixed; z-index: 40; max-width: min(280px, calc(100vw - 16px)); padding: 8px 10px;
+  font-size: 12px; line-height: 1.45; color: var(--ink-2); pointer-events: none;
+}
+.info-box[hidden] { display: none; }
+/* a line above a layer's options, e.g. the country with the most news */
+.layer-lead { margin: 0; font-size: 12px; color: var(--ink-2); }
+.layer-lead[hidden] { display: none; }
+.layer-lead .pick { margin: 0; padding: 0 3px; font-weight: 700; color: var(--ink); display: inline; }
+/* a layer's scrollable list, e.g. every story News impact counts, newest first */
+.layer-feed { font-size: 12px; }
+.layer-feed:empty { display: none; }
+.layer-feed .summary-title { color: var(--ink-2); margin-bottom: 4px; }
+.feed-list {
+  list-style: none; margin: 0; padding: 0 2px 0 0; max-height: min(260px, 35vh); overflow-y: auto;
+  border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline);
+}
+.feed-item { padding: 5px 6px; border-bottom: 1px solid var(--hairline); border-radius: 4px; }
+.feed-item:last-child { border-bottom: 0; }
+.feed-item a { color: var(--ink); text-decoration: none; }
+.feed-item a:hover { text-decoration: underline; color: var(--accent); }
+.feed-item.pickable { cursor: pointer; }
+.feed-item.pickable:hover { background: var(--control-hover); }
+.feed-place.pick { margin: 0; padding: 0; display: inline; font-weight: 600; color: var(--ink-2); }
+.feed-more { padding: 6px; color: var(--muted); }
+.feed-more.error { color: var(--error); }
 .layer-body { margin: 6px 0 2px 24px; display: flex; flex-direction: column; gap: 6px; }
 .layer-body[hidden] { display: none; }
 .layer-option { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
@@ -410,6 +441,7 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-panel[hidden] { display: none; }
 .country-head { display: flex; align-items: flex-start; gap: 10px; }
 .country-head h2 { font-size: 20px; line-height: 1.2; flex: 1; }
+.card-minimise { display: none; } /* phones only (small screens, below) */
 /* flags keep their own proportions (Nepal's isn't a rectangle); a hairline separates white flags from the card */
 .flag { display: block; height: 18px; width: auto; max-width: 40px; object-fit: contain; border-radius: 2px; box-shadow: 0 0 0 1px var(--hairline); flex: none; }
 .flag-country { height: 24px; max-width: 54px; margin-top: 1px; }
@@ -465,6 +497,9 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-section td:last-child:not([colspan]) { text-align: right; color: var(--ink-2); padding-left: 12px; }
 .country-section .source { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
 .country-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--control); color: var(--ink-2); font-size: 12px; }
+/* a picked state's disputed border: dashed on its left, like the border on the globe */
+.dispute-note { margin-top: 8px; border-left: 2px dashed var(--ink-2); border-radius: 0 8px 8px 0; }
+.dispute-note strong { color: var(--ink); }
 
 /* ---------------------------------------------------------------- tooltip & popup */
 
@@ -552,6 +587,15 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
   .topbar { left: 12px; right: 12px; top: 12px; width: auto; }
   .layer-panel { left: 12px; right: 12px; top: 112px; width: auto; max-height: 45vh; }
   .country-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-height: 55vh; z-index: 15; }
+  /* the card folds down to its title row, to see the map while clicking around; it stays folded (country-panel.js) */
+  .card-minimise { display: inline-block; flex: none; }
+  .country-head .icon-button { flex: none; }
+  .country-panel.minimised { padding-top: 10px; padding-bottom: 10px; overflow: hidden; }
+  .country-panel.minimised > :not(.country-head):not(:has(.country-head)), .country-panel.minimised .country-meta { display: none; }
+  .country-panel.minimised .country-head { align-items: center; }
+  .country-panel.minimised .country-head h2 {
+    font-size: 16px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0;
+  }
   /* on a phone the timeline takes the full width, with the map controls above it at the right */
   .bottom-bar { left: 12px; right: 12px; bottom: 12px; flex-direction: column-reverse; align-items: flex-end; }
   .bottom-bar .timeline { align-self: stretch; flex: none; } /* flex-basis would be its height in a column */

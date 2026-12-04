@@ -6,6 +6,7 @@ import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 import io.github.jrpryer.worldinlayers.classify.Classification;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -35,6 +36,14 @@ public class StoryRepository {
 	/** A stored story, as the map shows it. */
 	public record StoryRow(long id, String title, String url, String sourceName, Instant publishedAt, String tier,
 			boolean crisis, boolean titleFromUrl, String origin) {
+	}
+
+	/** A story with the country it's about, for the list of every story. */
+	public record CountryStory(StoryRow story, String country) {
+	}
+
+	/** Where a page of {@link #newest} starts: after this story, in newest-first order. */
+	public record Position(Instant publishedAt, long id) {
 	}
 
 	private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -123,6 +132,39 @@ public class StoryRepository {
 				.query((rs, i) -> new StoryRow(rs.getLong("id"), rs.getString("title"), rs.getString("url"),
 						rs.getString("source_name"), rs.getObject("published_at", OffsetDateTime.class).toInstant(),
 						rs.getString("tier"), rs.getBoolean("is_crisis"), rs.getBoolean("title_from_url"), rs.getString("origin")))
+				.list();
+	}
+
+	/**
+	 * Matching stories published in [from, to), newest first, whatever their country: the stories the counts of
+	 * {@link #countsByCountry} are made of. Stories without a country, or in one of {@code skip}, are left out.
+	 *
+	 * @param after where the page starts (the last story of the previous page); null for the first page
+	 */
+	public List<CountryStory> newest(Instant from, Instant to, Measure measure, Position after, Set<String> skip, int limit) {
+		String page = after == null ? "" : "AND (published_at, id) < (:afterAt, :afterId)";
+		String skipped = skip.isEmpty() ? "" : "AND home_country NOT IN (:skip)";
+		var sql = jdbc.sql("""
+				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin, home_country FROM story
+				WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %s
+				%s %s
+				ORDER BY published_at DESC, id DESC
+				LIMIT :limit
+				""".formatted(measure.condition, page, skipped));
+		if (after != null) {
+			sql = sql.param("afterAt", utc(after.publishedAt())).param("afterId", after.id());
+		}
+		if (!skip.isEmpty()) {
+			sql = sql.param("skip", skip);
+		}
+		return sql
+				.param("from", utc(from))
+				.param("to", utc(to))
+				.param("limit", limit)
+				.query((rs, i) -> new CountryStory(new StoryRow(rs.getLong("id"), rs.getString("title"), rs.getString("url"),
+						rs.getString("source_name"), rs.getObject("published_at", OffsetDateTime.class).toInstant(),
+						rs.getString("tier"), rs.getBoolean("is_crisis"), rs.getBoolean("title_from_url"), rs.getString("origin")),
+						rs.getString("home_country").strip()))
 				.list();
 	}
 

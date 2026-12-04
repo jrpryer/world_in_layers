@@ -177,7 +177,7 @@ async function refreshLayer(id) {
     entry.renderer.show(data);
     entry.renderer.setStale(false);
     panel.setLegend(id, legendElement(d, data, ctx));
-    panel.setSummary(id, data.summary);
+    panel.setSummary(id, data.summary, { at: state.at, options: optionValues(d) });
     globe.render();
     const n = data.features.length;
     panel.setStatus(id, {
@@ -307,7 +307,7 @@ function setBase(id, on, fromPanel = false) {
   }
   writeState(state);
   if (fromPanel && id === 'subdivisions' && !on && currentPlace && state.country) {
-    selectCountry(state.country, { fit: false });
+    selectCountry(state.country, { fit: false, makeRoom: false });
   }
 }
 
@@ -492,7 +492,7 @@ async function updateHistory() {
         state.past = null;
         basemap.setSelectedPast(null);
         if (today) {
-          selectCountry(today.get('code'), { fit: false });
+          selectCountry(today.get('code'), { fit: false, makeRoom: false });
         }
         else {
           clearCountry();
@@ -593,8 +593,12 @@ const countryPanel = createCountryPanel($('country-panel'), {
     cardSources = sources;
     renderCredits();
   },
+  // on a phone, unfolding the card closes the Layers panel (the two are never both open)
+  onExpand: () => narrow() && setLayersCollapsed(true),
 });
 let countryController = null;
+/** A layer whose section the next country card opens at (a story picked from News impact's list: the news). */
+let cardScrollsTo = null;
 /** The state, region, city or feature the visitor picked inside the selected country, if any. */
 let currentPlace = null;
 /** The search pin, if any: { lonLat, label }. Drawn by the 2D map and the globe. */
@@ -609,10 +613,15 @@ function setPin(lonLat, label) {
 /**
  * @param place optional { name, kind, parent } shown at the top of the country panel, e.g. a state that
  *              was clicked or a city that was searched for
+ * @param makeRoom false when it isn't the visitor's own pick (e.g. a switch in the Layers panel widened the
+ *                 selection back to the country): the Layers panel stays open on a phone
  */
-function selectCountry(code, { fit = true, place = null } = {}) {
+function selectCountry(code, { fit = true, place = null, makeRoom = true } = {}) {
   if (!basemap.feature(code)) {
     return false;
+  }
+  if (makeRoom) {
+    makeRoomForCard();
   }
   clearFlight();
   state.country = code;
@@ -650,6 +659,7 @@ function selectCountry(code, { fit = true, place = null } = {}) {
  * outlines its borders of that year and opens its card.
  */
 function selectPast(feature, { fit = true, place = null } = {}) {
+  makeRoomForCard();
   clearFlight();
   state.past = feature.get('gwcode');
   state.country = null;
@@ -684,6 +694,7 @@ let airportCard = null;
  * a pin on the map. Selecting a country, state or past state closes it.
  */
 async function selectAirport(code, { fit = true } = {}) {
+  makeRoomForCard();
   hidePopup();
   clearFlight();
   state.airport = code;
@@ -853,6 +864,7 @@ function setRoute(route) {
  * it's airborne the plane on the map, refreshed every 30 seconds while the card is open.
  */
 async function selectFlight(number, { fit = true } = {}) {
+  makeRoomForCard();
   hidePopup();
   const n = number.replace(/[\s-]/g, '').toUpperCase();
   clearTraffic();
@@ -1122,6 +1134,24 @@ async function capitalsWithFlags(iso) {
 
 let eventsLoading = null;
 
+let disputesLoading = null;
+
+/**
+ * A picked state's disputed borders, for a note on its card: { with: [{ code, name, iso, country }] } (code left
+ * out for a whole country), or null. From data/disputed-borders.json: the border lines Overture marks disputed
+ * (tools/divisions FindDisputedBorders). Loaded the first time a state is picked.
+ */
+async function disputesOf(place) {
+  if (!place?.subdivision || !place.code) {
+    return null;
+  }
+  disputesLoading = disputesLoading || getJson('/data/disputed-borders.json').catch(() => {
+    disputesLoading = null;
+    return { regions: {} };
+  });
+  return (await disputesLoading).regions[place.code] || null;
+}
+
 /**
  * Notable events of a year involving a past state: those that started that year, then wars and occupations
  * still going on. A state matches by its Wikidata id (e.g. the Soviet Union) or by today's countries on its land.
@@ -1275,12 +1305,13 @@ async function refreshCountry() {
   const atLabel = state.at ? timeline.labelFor(state.at) : null;
   countryController?.abort();
   const place = currentPlace;
+  const scrollTo = cardScrollsTo;
+  cardScrollsTo = null;
   // the layers switched on, in the panel's order: their sections come first in the panel
   const activeLayers = descriptors.filter((d) => active.has(d.id)).map((d) => d.id);
   if (!info.iso) {
-    countryPanel.show(info, null, {
-      atLabel, place, activeLayers, flags: await flagsFor(info.wikidata, place, subdivisionAt), compare: comparisonOffer(),
-    });
+    const [flags, disputed] = await Promise.all([flagsFor(info.wikidata, place, subdivisionAt), disputesOf(place)]);
+    countryPanel.show(info, null, { atLabel, place, activeLayers, flags, disputed, compare: comparisonOffer() });
     return;
   }
   countryPanel.showLoading(info);
@@ -1295,17 +1326,18 @@ async function refreshCountry() {
     }
     // with a state, region or city picked, the news narrows to stories that mention it (with or without accents)
     const placeNames = place ? [...new Set([place.name, place.name.normalize('NFD').replace(/\p{M}+/gu, '')])] : [];
-    const [detail, flags, capitals, timeZone, placeTimeZone] = await Promise.all([
+    const [detail, flags, capitals, timeZone, placeTimeZone, disputed] = await Promise.all([
       api.country(info.iso, state.at, options, controller.signal, placeNames),
       flagsFor(info.wikidata, place, subdivisionAt),
       capitalsWithFlags(info.iso),
       zonesOf([feature.getGeometry()]),
       place ? zonesOfPlace(place) : null,
+      disputesOf(place),
     ]);
     if (!controller.signal.aborted) {
       countryPanel.show(info, detail, {
         atLabel, place, flags, capitals, activeLayers, newsFocus: place ? place.name : null,
-        historicalBorders: Boolean(historyFeatures), timeZone, placeTimeZone, compare: comparisonOffer(),
+        historicalBorders: Boolean(historyFeatures), timeZone, placeTimeZone, compare: comparisonOffer(), disputed, scrollTo,
       });
     }
   }
@@ -2257,13 +2289,34 @@ for (const b of document.querySelectorAll('[data-theme-choice]')) {
   b.setAttribute('aria-pressed', String(b.dataset.themeChoice === (state.theme || 'auto')));
 }
 
-$('layer-panel-toggle').addEventListener('click', (event) => {
-  const button = event.currentTarget;
-  const collapsed = $('layer-panel').classList.toggle('collapsed');
+/**
+ * Opens or closes the Layers panel. On a phone it and the card are never both open: opening Layers folds the
+ * card for the time being, and closing Layers brings it back (unless the visitor folded it themselves).
+ */
+function setLayersCollapsed(collapsed) {
+  const button = $('layer-panel-toggle');
+  $('layer-panel').classList.toggle('collapsed', collapsed);
   button.setAttribute('aria-expanded', String(!collapsed));
   button.title = collapsed ? 'Expand' : 'Collapse';
   button.firstElementChild.textContent = collapsed ? '+' : '–';
-});
+  if (narrow()) {
+    if (collapsed) {
+      countryPanel.layersClosed();
+    }
+    else {
+      countryPanel.makeWayForLayers();
+    }
+  }
+}
+
+$('layer-panel-toggle').addEventListener('click', () => setLayersCollapsed(!$('layer-panel').classList.contains('collapsed')));
+
+/** On a phone, a selection folds the Layers panel away: the card that opens needs the room. */
+function makeRoomForCard() {
+  if (narrow()) {
+    setLayersCollapsed(true);
+  }
+}
 
 // ------------------------------------------------------------------ 2D / 3D
 
@@ -2627,9 +2680,7 @@ $('zoom-out').addEventListener('click', () => (is3d() ? globe.zoomBy(1 / 1.6) : 
 
 async function start() {
   if (narrow()) {
-    $('layer-panel').classList.add('collapsed');
-    $('layer-panel-toggle').firstElementChild.textContent = '+';
-    $('layer-panel-toggle').setAttribute('aria-expanded', 'false');
+    setLayersCollapsed(true);
   }
   timeline.setAt(state.at);
   state.at = timeline.current();
@@ -2680,6 +2731,12 @@ async function start() {
     onToggle: setLayerOn,
     onOption: setOption,
     onBase: (id, on) => setBase(id, on, true),
+    // a layer's list (News impact's stories): a line selects its country, whose card opens at that layer's section
+    onFeed: (d, query, after, signal) => api.layerFeed(d.id, query.at, query.options, after, signal),
+    onPickRegion: (code, d) => {
+      cardScrollsTo = d.id;
+      selectCountry(code);
+    },
     keys: keyHints(keyBindings),
   });
   if (layers.status === 'rejected') {

@@ -784,3 +784,44 @@ one selected) points its "Relations of" at that country, where Relations has it 
 (`FOLLOWS_SELECTION` in main.js). The drop-down still picks any other country until the next selection. A link
 that spells out a choice keeps it (`relations.with=US` with France's card open stays the US); without one, it
 follows the link's selected country.
+
+### D32. Disputed borders on a state's card (2026-12-03)
+
+The globe draws the border lines Overture (from OpenStreetMap) marks disputed as dashed lines, and the user asked
+for a note on the card of each state, province or region with one, as a teaching aid: "Disputed border. Part of
+Ladakh's border is disputed, with Aksai Chin, Xinjiang and Xizang (China). On the globe, disputed borders are
+dashed." It shows only for today's borders, with its credit in the [i] box.
+
+- **Data:** `tools/divisions` `FindDisputedBorders` writes `static/data/disputed-borders.json` (16 KB, 73
+  regions; loaded the first time a state is picked) from the files already fetched, so nothing new is
+  downloaded. Overture's boundaries only say *that* a line is disputed, so the sides come from geometry: points
+  every ~1 km along each of the 47 lines, and the regions (or, where the data has none, countries) within
+  ~0.5 km of the same stretch, at least 3 km of it. A patch drawn as two claim lines, each touching one side,
+  is joined; every pairing is listed both ways.
+- **Where it says less:** Cyprus's Green Line (Northern Cyprus isn't one of the app's countries), Western Sahara
+  and Halaib have a note without "with".
+- Overture's "perspectives" (who disputes a line) would name the parties exactly; that means fetching the
+  borders again, so it waits until it's needed.
+
+### D33. News impact's story list, and a card that folds on phones (2026-12-03)
+
+The user asked for the stories themselves in the layer panel instead of a top-8 table, with space on phones in
+mind.
+
+- **The panel:** one line names the country with the most coverage for the Show filter ("Most coverage in the
+  last 72 hours: United States (1,523)"; it selects that country), then Show, then every story the filter
+  counts, newest first, whatever the country. A story's headline links to the article; anywhere else on its line
+  (or its country's name) selects the country and opens the card scrolled to its News.
+- **Paging:** the 72 hours hold thousands of stories (~6,500 Global-impact, ~38,600 in all, locally), too many
+  for the layer response. `GET /api/layers/{id}/feed` serves 40 at a time, keyed by the last story's time and id,
+  so stories collected while the list is open don't shift it; the next page loads as the end of the list comes
+  into view. Any layer can have a list: `DataLayer.feed`, named by the summary's `feed`; the line above the
+  options is the summary's `lead`.
+- **[i] descriptions:** every data layer's description moved from under its title (and the row's tooltip) to a
+  small [i] beside the title: shown on hover, focus or tap, in a box outside the scrolling list.
+- **Phones:** the card has a minimise button next to its close button; minimised, it's its title row only, and
+  it stays so as the selection changes until unfolded (the button, or a tap on the title). The card and the
+  Layers panel are never both open (the user's follow-up): opening Layers folds the card, which comes back when
+  Layers closes unless the visitor had folded it themselves; unfolding the card closes Layers; picking a
+  country, past state, airport or flight closes Layers. Selections the visitor didn't make (unticking States in
+  the panel, the timeline back to today) leave Layers open.

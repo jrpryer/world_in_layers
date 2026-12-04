@@ -26,9 +26,12 @@ MAVEN_OPTS=-Xmx6g ./mvnw -q -f tools/divisions/pom.xml exec:java -Dexec.mainClas
 # 4. The search index and region flags, from the new states (downloads Natural Earth's cities and features)
 java scripts/PrepareMapData.java places
 java scripts/PrepareMapData.java flags
+
+# 5. Which states have a disputed border, and who with, for their cards: static/data/disputed-borders.json (~10 s)
+./mvnw -q -f tools/divisions/pom.xml exec:java -Dexec.mainClass=io.github.jrpryer.worldinlayers.divisions.FindDisputedBorders
 ```
 
-Steps 3 and 4 change files in the repository: commit them. The tile file isn't committed: the app reads it from
+Steps 3 to 5 change files in the repository: commit them. The tile file isn't committed: the app reads it from
 `divisions.tiles` (default `tools/divisions/work/divisions.pmtiles`; on the server `DIVISIONS_TILES`, see
 DEPLOY.md step 7) and picks a rebuilt one up within ten seconds. Without it the globe falls back to the flat
 map's Natural Earth shapes.

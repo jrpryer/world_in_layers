@@ -48,6 +48,18 @@ export const api = {
     return getJson(`/api/layers/${encodeURIComponent(id)}?${params}`, { signal });
   },
 
+  /** One page of a layer's scrollable list, e.g. News impact's stories: { items, next }. */
+  layerFeed(id, at, options, after, signal) {
+    const params = new URLSearchParams(options);
+    if (at) {
+      params.set('at', at);
+    }
+    if (after) {
+      params.set('after', after);
+    }
+    return getJson(`/api/layers/${encodeURIComponent(id)}/feed?${params}`, { signal });
+  },
+
   /**
    * Leaders and per-layer sections for the country panel. Options are namespaced by layer id.
    * @param placeNames spellings of a place picked inside the country; sections such as the news narrow to it

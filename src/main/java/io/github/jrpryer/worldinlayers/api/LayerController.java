@@ -7,6 +7,7 @@ import java.util.Map;
 
 import io.github.jrpryer.worldinlayers.layers.DataLayer;
 import io.github.jrpryer.worldinlayers.layers.FeatureCollection;
+import io.github.jrpryer.worldinlayers.layers.Feed;
 import io.github.jrpryer.worldinlayers.layers.LayerDescriptor;
 import io.github.jrpryer.worldinlayers.layers.LayerQuery;
 import io.github.jrpryer.worldinlayers.layers.LayerRegistry;
@@ -29,6 +30,9 @@ import org.springframework.web.server.ResponseStatusException;
 @RequestMapping("/api/layers")
 class LayerController {
 
+	/** Lines per page of a layer's list: a screenful or two. */
+	static final int FEED_PAGE = 40;
+
 	private final LayerRegistry registry;
 	private final Visibility visibility;
 
@@ -49,22 +53,52 @@ class LayerController {
 	@GetMapping("/{id}")
 	FeatureCollection features(@PathVariable String id, @RequestParam(required = false) String at,
 			@RequestParam Map<String, String> params) {
-		DataLayer layer = registry.find(id)
-				.filter(l -> !visibility.isLayerHidden(id))
-				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No layer called '" + id + "'"));
-		LayerQuery query;
-		try {
-			query = LayerQuery.resolve(layer.descriptor(), at, params::get, YearMonth.now(ZoneOffset.UTC))
-					.withHidden(visibility.hiddenIn(id));
-		}
-		catch (IllegalArgumentException e) {
-			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-		}
+		DataLayer layer = find(id);
+		LayerQuery query = resolve(layer, at, params);
 		try {
 			return visibility.filter(id, layer.features(query));
 		}
 		catch (LayerUnavailableException e) {
 			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage(), e);
+		}
+	}
+
+	/**
+	 * One page of a layer's scrollable list (e.g. the stories behind News impact), for the same query as
+	 * {@link #features}.
+	 *
+	 * @param after the previous page's {@code next}; omitted for the first page
+	 */
+	@GetMapping("/{id}/feed")
+	Feed feed(@PathVariable String id, @RequestParam(required = false) String at, @RequestParam(required = false) String after,
+			@RequestParam Map<String, String> params) {
+		DataLayer layer = find(id);
+		LayerQuery query = resolve(layer, at, params);
+		try {
+			return layer.feed(query, after, FEED_PAGE)
+					.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Layer '" + id + "' has no list"));
+		}
+		catch (IllegalArgumentException e) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+		}
+		catch (LayerUnavailableException e) {
+			throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage(), e);
+		}
+	}
+
+	private DataLayer find(String id) {
+		return registry.find(id)
+				.filter(l -> !visibility.isLayerHidden(id))
+				.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "No layer called '" + id + "'"));
+	}
+
+	private LayerQuery resolve(DataLayer layer, String at, Map<String, String> params) {
+		try {
+			return LayerQuery.resolve(layer.descriptor(), at, params::get, YearMonth.now(ZoneOffset.UTC))
+					.withHidden(visibility.hiddenIn(layer.descriptor().id()));
+		}
+		catch (IllegalArgumentException e) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
 		}
 	}
 }

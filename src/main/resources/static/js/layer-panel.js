@@ -1,6 +1,7 @@
 /**
- * The layer toggles, built entirely from GET /api/layers: groups, titles, time badges, option drop-downs,
- * legends and data credits. Adding a layer on the server adds it here with no front-end change.
+ * The layer toggles, built entirely from GET /api/layers: groups, titles, an [i] for each description, time badges,
+ * option drop-downs, legends, summaries and scrollable lists. Adding a layer on the server adds it here with no
+ * front-end change.
  */
 const TIME_BADGE = {
   PRESENT_ONLY: 'Today',
@@ -42,12 +43,78 @@ function keyHint(key, what, plural = false) {
   return [kbd];
 }
 
+/** The one floating box the [i] buttons share: outside the scrolling layer list, so it's never cut off. */
+let infoBox = null;
+let infoOwner = null;
+
+function showInfo(button, text) {
+  if (!infoBox) {
+    infoBox = el('div', 'info-box card');
+    infoBox.id = 'layer-info';
+    infoBox.setAttribute('role', 'tooltip');
+    infoBox.hidden = true;
+    document.body.append(infoBox);
+    // a scroll or a tap elsewhere would leave it pointing at nothing
+    document.addEventListener('scroll', () => hideInfo(), true);
+    document.addEventListener('pointerdown', (event) => {
+      if (infoOwner && !infoOwner.contains(event.target)) {
+        hideInfo();
+      }
+    });
+    document.addEventListener('keydown', (event) => event.key === 'Escape' && hideInfo());
+  }
+  infoOwner?.removeAttribute('aria-describedby');
+  infoOwner = button;
+  infoBox.textContent = text;
+  infoBox.hidden = false;
+  button.setAttribute('aria-describedby', infoBox.id);
+  // under the button, kept on screen; above it when there's no room below
+  const at = button.getBoundingClientRect();
+  const box = infoBox.getBoundingClientRect();
+  const left = Math.max(8, Math.min(at.left - 12, window.innerWidth - box.width - 8));
+  const below = at.bottom + 6;
+  const top = below + box.height > window.innerHeight - 8 ? Math.max(8, at.top - 6 - box.height) : below;
+  infoBox.style.left = `${left}px`;
+  infoBox.style.top = `${top}px`;
+}
+
+function hideInfo(button = infoOwner) {
+  if (infoBox && button && button === infoOwner) {
+    infoBox.hidden = true;
+    infoOwner.removeAttribute('aria-describedby');
+    infoOwner = null;
+  }
+}
+
+/**
+ * A layer's description behind a small [i]: shown while the pointer is over it or it has focus, and on a tap
+ * (until the next tap elsewhere). It sits in the row's label, so it must not switch the layer on or off.
+ */
+function infoButton(title, text) {
+  const button = el('button', 'info-button', 'i');
+  button.type = 'button';
+  button.setAttribute('aria-label', `About ${title}`);
+  button.addEventListener('mouseenter', () => showInfo(button, text));
+  button.addEventListener('mouseleave', () => document.activeElement !== button && hideInfo(button));
+  button.addEventListener('focus', () => showInfo(button, text));
+  button.addEventListener('blur', () => hideInfo(button));
+  button.addEventListener('click', (event) => {
+    event.preventDefault(); // inside a <label>: no click through to the checkbox
+    event.stopPropagation();
+    showInfo(button, text);
+  });
+  return button;
+}
+
 /**
  * @param keys number keys that show a layer while held: { base: { subdivisions: '1' }, layers: { 'news-impact': '2' },
  *             groups: { Travel: '9' } } (a group's key is for all its layers at once, and sits on its heading)
+ * @param onFeed (descriptor, query, after, signal) => a page of the layer's list, { items, next }
+ *               (GET /api/layers/{id}/feed), for the query given to setSummary
+ * @param onPickRegion (code, descriptor) => selects a country, from a line of a layer's list or its lead line
  */
 export function createLayerPanel(root, {
-  descriptors, state, onToggle, onOption, onBase, keys = { base: {}, layers: {}, groups: {} },
+  descriptors, state, onToggle, onOption, onBase, onFeed, onPickRegion, keys = { base: {}, layers: {}, groups: {} },
 }) {
   const rows = new Map();
   const baseInputs = new Map();
@@ -93,11 +160,14 @@ export function createLayerPanel(root, {
     const input = checkbox(state.layers.has(d.id));
     const badge = el('span', 'badge', TIME_BADGE[d.time] || d.time);
     badge.title = TIME_HELP[d.time] || '';
-    row.append(input, el('span', 'layer-title', d.title), ...keyHint(keys.layers[d.id], d.title), badge);
-    row.title = d.description;
+    row.append(input, el('span', 'layer-title', d.title), infoButton(d.title, d.description),
+      ...keyHint(keys.layers[d.id], d.title), badge);
 
     const body = el('div', 'layer-body');
-    body.append(el('p', 'layer-desc', d.description));
+    // a line above the options (e.g. the country with the most news), filled in by setSummary
+    const lead = el('p', 'layer-lead');
+    lead.hidden = true;
+    body.append(lead);
     for (const option of d.options) {
       const label = el('label', 'layer-option');
       label.append(document.createTextNode(option.label));
@@ -121,16 +191,17 @@ export function createLayerPanel(root, {
       label.append(select);
       body.append(label);
     }
+    const feed = el('div', 'layer-feed');
     const legend = el('div');
     const summary = el('div', 'layer-summary');
     const status = el('div', 'layer-status');
     status.setAttribute('aria-live', 'polite');
     // the layer's source is credited in the credits box by the title (main.js), not repeated here
-    body.append(legend, summary, status);
+    body.append(feed, legend, summary, status);
 
     input.addEventListener('change', () => onToggle(d, input.checked));
     wrap.append(row, body);
-    rows.set(d.id, { wrap, input, body, legend, summary, status });
+    rows.set(d.id, { descriptor: d, wrap, input, body, lead, feed, legend, summary, status, feedKey: null, feedController: null });
     setOn(d.id, input.checked);
     return wrap;
   }
@@ -145,7 +216,127 @@ export function createLayerPanel(root, {
       r.status.classList.remove('error');
       r.legend.replaceChildren();
       r.summary.replaceChildren();
+      setLead(r, null);
+      stopFeed(r);
     }
+  }
+
+  /** "Most coverage in the last 72 hours: India (412)": the value selects its country when the row has one. */
+  function setLead(r, lead) {
+    r.lead.replaceChildren();
+    r.lead.hidden = !lead;
+    if (!lead) {
+      return;
+    }
+    r.lead.append(document.createTextNode(`${lead.label} `));
+    if (lead.id && onPickRegion) {
+      const pick = el('button', 'pick', lead.value);
+      pick.type = 'button';
+      pick.title = 'Show it on the map';
+      pick.addEventListener('click', () => onPickRegion(lead.id, r.descriptor));
+      r.lead.append(pick);
+    }
+    else {
+      r.lead.append(el('strong', null, lead.value));
+    }
+  }
+
+  function stopFeed(r) {
+    r.feedController?.abort();
+    r.feedController = null;
+    r.feedKey = null;
+    r.feed.replaceChildren();
+  }
+
+  /**
+   * One line of a layer's list: the headline links to the article; anywhere else on the line (or the country's
+   * name, for the keyboard) selects the country it's about.
+   */
+  function feedItem(item, d) {
+    const li = el('li', 'feed-item');
+    const link = el('a', null, item.title);
+    if (item.url) {
+      link.href = item.url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
+    const meta = el('div', 'row-meta');
+    if (item.region && onPickRegion) {
+      li.classList.add('pickable');
+      const pick = el('button', 'pick feed-place', item.place || item.region);
+      pick.type = 'button';
+      pick.title = `Show ${item.place || item.region} and its news`;
+      meta.append(pick);
+      li.addEventListener('click', (event) => {
+        if (!event.target.closest('a')) {
+          onPickRegion(item.region, d);
+        }
+      });
+    }
+    else if (item.place) {
+      meta.append(document.createTextNode(item.place));
+    }
+    if (item.meta) {
+      meta.append(document.createTextNode(`${meta.childNodes.length ? ' · ' : ''}${item.meta}`));
+    }
+    li.append(link, meta);
+    return li;
+  }
+
+  /** A layer's scrollable list, a page at a time: the next page loads as the end comes into view. */
+  function startFeed(r, heading, query) {
+    stopFeed(r);
+    r.feedKey = JSON.stringify(query);
+    const controller = new AbortController();
+    r.feedController = controller;
+    const title = el('div', 'summary-title', heading);
+    const list = el('ul', 'feed-list');
+    list.setAttribute('aria-label', heading);
+    const more = el('li', 'feed-more', 'Loading…');
+    list.append(more);
+    r.feed.append(title, list);
+
+    let next; // undefined: not loaded yet; null: no more pages
+    let loading = false;
+    const nearEnd = () => list.clientHeight > 0 && list.scrollHeight - list.scrollTop - list.clientHeight < 160;
+    async function load() {
+      if (loading || next === null || controller.signal.aborted) {
+        return;
+      }
+      loading = true;
+      more.classList.remove('error');
+      try {
+        const page = await onFeed(r.descriptor, query, next ?? null, controller.signal);
+        if (controller.signal.aborted) {
+          return;
+        }
+        for (const item of page.items) {
+          list.insertBefore(feedItem(item, r.descriptor), more);
+        }
+        next = page.next ?? null;
+        if (next === null) {
+          more.remove();
+        }
+        else {
+          more.textContent = 'Loading more…';
+        }
+      }
+      catch (err) {
+        if (err.name === 'AbortError') {
+          return;
+        }
+        more.textContent = `Couldn't load the list (${err.message}). Scroll to try again.`;
+        more.classList.add('error');
+      }
+      finally {
+        loading = false;
+      }
+      if (nearEnd()) {
+        load();
+      }
+    }
+    list.addEventListener('scroll', () => nearEnd() && load(), { passive: true });
+    load();
   }
 
   /** A row whose label is a link stacks the link over its value; other rows are label | value. */
@@ -194,15 +385,31 @@ export function createLayerPanel(root, {
     setLegend(id, element) {
       rows.get(id).legend.replaceChildren(...(element ? [element] : []));
     },
-    /** The layer's optional summary table (e.g. "Most valuable currencies today"). */
-    setSummary(id, summary) {
-      const target = rows.get(id).summary;
-      target.replaceChildren();
-      if (summary) {
-        target.append(el('div', 'summary-title', summary.title));
-        if (summary.rows.length) {
-          target.append(summaryTable(summary.rows));
-        }
+    /**
+     * The layer's optional summary: a lead line above its options, a table (e.g. "Most valuable currencies today")
+     * and a scrollable list.
+     *
+     * @param feedQuery what the list is of, { at, options }: the same as last time keeps the list as it is,
+     *                  scrolled where it was, and only renames it
+     */
+    setSummary(id, summary, feedQuery = null) {
+      const r = rows.get(id);
+      r.summary.replaceChildren();
+      setLead(r, summary?.lead);
+      if (summary?.title) {
+        r.summary.append(el('div', 'summary-title', summary.title));
+      }
+      if (summary?.rows?.length) {
+        r.summary.append(summaryTable(summary.rows));
+      }
+      if (!summary?.feed || !onFeed) {
+        stopFeed(r);
+      }
+      else if (r.feedKey === JSON.stringify(feedQuery) && r.feed.firstChild) {
+        r.feed.firstChild.textContent = summary.feed;
+      }
+      else {
+        startFeed(r, summary.feed, feedQuery);
       }
     },
   };

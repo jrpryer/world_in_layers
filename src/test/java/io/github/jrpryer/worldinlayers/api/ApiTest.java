@@ -165,6 +165,17 @@ class ApiTest {
 	}
 
 	@Test
+	void aLayersListIsServedPageByPage() throws Exception {
+		mvc.perform(get("/api/layers/news-impact/feed").param("measure", "crisis"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.items").isArray());
+		mvc.perform(get("/api/layers/news-impact/feed").param("after", "yesterday")).andExpect(status().isBadRequest());
+		mvc.perform(get("/api/layers/news-impact/feed").param("measure", "nope")).andExpect(status().isBadRequest());
+		// a layer without a list
+		mvc.perform(get("/api/layers/test-layer/feed")).andExpect(status().isNotFound());
+	}
+
+	@Test
 	void presentOnlyLayerRejectsAPastDate() throws Exception {
 		mvc.perform(get("/api/layers/languages").param("at", "1950")).andExpect(status().isBadRequest());
 	}

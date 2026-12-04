@@ -71,7 +71,37 @@ class NewsPipelineTest {
 		// All: the bike-lane story names no country, so the feed's own country (IN) is used
 		FeatureCollection all = layer.features(measure("all"));
 		assertThat(all.features()).extracting(f -> f.properties().get("region")).containsExactlyInAnyOrder("KE", "IN");
-		assertThat(all.summary().rows()).extracting(r -> r.label()).containsExactly("Kenya", "India");
+		assertThat(all.summary().lead()).satisfies(lead -> {
+			assertThat(lead.label()).isEqualTo("Most coverage in the last 72 hours:");
+			assertThat(lead.value()).isEqualTo("Kenya (2)");
+			assertThat(lead.id()).isEqualTo("KE");
+		});
+		assertThat(all.summary().feed()).isEqualTo("3 stories, newest first");
+	}
+
+	@Test
+	void theLayerListsEveryStoryNewestFirstPageByPage() {
+		Instant now = Instant.now();
+		ingestion.store(List.of(
+				rss("https://t.example/k1", "Kenyan central bank raises interest rates", null, null, now.minus(1, ChronoUnit.HOURS)),
+				rss("https://t.example/i1", "City council approves new bike lanes", null, "IN", now.minus(2, ChronoUnit.HOURS)),
+				rss("https://t.example/k2", "Kenyan runners win in Berlin", null, null, now.minus(3, ChronoUnit.HOURS)),
+				rss("https://t.example/old", "Kenyan story from last month", null, null, now.minus(10, ChronoUnit.DAYS))));
+
+		var first = layer.feed(measure("all"), null, 2).orElseThrow();
+		assertThat(first.items()).extracting(i -> i.url()).containsExactly("https://t.example/k1", "https://t.example/i1");
+		assertThat(first.items().get(1)).satisfies(i -> {
+			assertThat(i.region()).isEqualTo("IN");
+			assertThat(i.place()).isEqualTo("India");
+			assertThat(i.meta()).startsWith("Test News · 2 h ago");
+		});
+		var second = layer.feed(measure("all"), first.next(), 2).orElseThrow();
+		assertThat(second.items()).extracting(i -> i.url()).containsExactly("https://t.example/k2");
+		assertThat(second.next()).isNull();
+
+		// a country the admin has hidden isn't listed
+		assertThat(layer.feed(measure("all").withHidden(Set.of("KE")), null, 10).orElseThrow().items())
+				.extracting(i -> i.region()).containsExactly("IN");
 	}
 
 	@Test

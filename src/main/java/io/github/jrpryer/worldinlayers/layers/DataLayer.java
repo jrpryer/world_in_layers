@@ -41,4 +41,15 @@ public interface DataLayer {
 	default Optional<CountrySection> countrySection(String iso, LayerQuery query) {
 		return Optional.empty();
 	}
+
+	/**
+	 * Optional: one page of the layer's scrollable list, for a layer whose {@link FeatureCollection.Summary#feed()}
+	 * names one (e.g. every story News impact counts). Served at {@code GET /api/layers/{id}/feed}.
+	 *
+	 * @param after the previous page's {@link Feed#next()}, or null for the first page
+	 * @throws IllegalArgumentException if {@code after} isn't one of the layer's own
+	 */
+	default Optional<Feed> feed(LayerQuery query, String after, int limit) {
+		return Optional.empty();
+	}
 }

@@ -180,6 +180,7 @@ function ordered(sections, activeLayers) {
 
 export function createCountryPanel(root, {
   onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport, onSources = () => {},
+  onExpand = () => {},
 }) {
   let shownCode = null;
   /**
@@ -240,6 +241,33 @@ export function createCountryPanel(root, {
     return list;
   }
 
+  /**
+   * A picked state's disputed border, e.g. "Disputed border. Part of Ladakh's border is disputed, with Aksai Chin,
+   * Xinjiang and Xizang (China)." Its left edge is dashed, like the border on the globe.
+   * @param dispute { with: [{ code, name, country }] } (no code: a whole country), from data/disputed-borders.json
+   */
+  function disputeNote(placeName, dispute) {
+    const list = new Intl.ListFormat('en', { type: 'conjunction' });
+    const byCountry = new Map(); // country -> its regions named (none: the country itself)
+    for (const other of dispute.with) {
+      if (!byCountry.has(other.country)) {
+        byCountry.set(other.country, []);
+      }
+      if (other.code) {
+        byCountry.get(other.country).push(other.name);
+      }
+    }
+    const parties = [...byCountry].map(([country, regions]) => (regions.length ? `${list.format(regions)} (${country})` : country));
+    const whose = placeName.endsWith('s') ? `${placeName}'` : `${placeName}'s`;
+    const note = el('p', 'country-note dispute-note');
+    note.append(el('strong', null, 'Disputed border. '), document.createTextNode(
+      `Part of ${whose} border is disputed${parties.length ? `, with ${list.format(parties)}` : ''}.`
+      + ' On the globe, disputed borders are dashed.'));
+    note.title = 'OpenStreetMap (via Overture Maps) marks these border lines as disputed: the countries either side '
+      + "don't agree where it runs, or whether it's a border at all.";
+    return note;
+  }
+
   /** "Capital: [flag] Paris", each capital clickable to select it. */
   function capitalLine(capitals) {
     const line = el('p', 'country-capital');
@@ -262,12 +290,7 @@ export function createCountryPanel(root, {
       top.append(picked ? pickButton(`Show all of ${info.name || info.code}`, onPickCountry, flag) : flag);
     }
     top.append(el('h2', null, info.name || info.code));
-    const close = el('button', 'icon-button', '×');
-    close.type = 'button';
-    close.setAttribute('aria-label', 'Close country details');
-    close.title = 'Close (or right-click the map; long-press on a touch screen)';
-    close.addEventListener('click', onClose);
-    top.append(close);
+    top.append(...headButtons('Close country details', 'Close (or right-click the map; long-press on a touch screen)'));
     const meta = el('p', 'country-meta');
     if (info.iso) {
       meta.append(el('span', 'badge', info.iso));
@@ -295,9 +318,54 @@ export function createCountryPanel(root, {
     return wrap;
   }
 
+  /**
+   * On a phone the card folds down to its title row, to see more of the map while clicking around. It stays
+   * folded as the selection changes, until it's unfolded (with its button, or by tapping the title).
+   * It and the Layers panel are never both open on a phone (main.js): opening Layers folds the card for the
+   * time being ('auto': it comes back when Layers closes), and unfolding the card closes Layers (onExpand).
+   */
+  let minimised = false; // false, 'user' (folded by the visitor: it stays) or 'auto' (making way for Layers)
+  function labelFold(button) {
+    button.textContent = minimised ? '+' : '–';
+    button.title = minimised ? 'Expand' : 'Minimise';
+    button.setAttribute('aria-label', minimised ? 'Expand the card' : 'Minimise the card');
+    button.setAttribute('aria-expanded', String(!minimised));
+  }
+  function setMinimised(how) {
+    minimised = how;
+    root.classList.toggle('minimised', Boolean(how));
+    root.querySelectorAll('.card-minimise').forEach(labelFold);
+  }
+  function expand() {
+    setMinimised(false);
+    onExpand();
+  }
+  root.addEventListener('click', (event) => {
+    if (minimised && event.target.closest('.country-head h2')) {
+      expand();
+    }
+  });
+
+  /** The card's minimise (phones only, map.css) and close buttons, at the end of its title row. */
+  function headButtons(closeLabel, closeTitle = null) {
+    const fold = el('button', 'icon-button card-minimise');
+    fold.type = 'button';
+    labelFold(fold);
+    fold.addEventListener('click', () => (minimised ? expand() : setMinimised('user')));
+    const close = el('button', 'icon-button', '×');
+    close.type = 'button';
+    close.setAttribute('aria-label', closeLabel);
+    if (closeTitle) {
+      close.title = closeTitle;
+    }
+    close.addEventListener('click', onClose);
+    return [fold, close];
+  }
+
   /** Shows the panel for a new card: every card starts its list of sources afresh. */
   function open() {
     root.hidden = false;
+    root.classList.toggle('minimised', Boolean(minimised));
     begin();
   }
 
@@ -326,10 +394,11 @@ export function createCountryPanel(root, {
      */
     /**
      * @param timeZone { text, count, on } the zones the country spans; placeTimeZone the same for the picked place
+     * @param scrollTo a layer id: the card opens scrolled to that layer's section
      */
     show(info, detail, {
       atLabel, place = null, flags = null, capitals = [], activeLayers = [], newsFocus = null, historicalBorders = false,
-      timeZone = null, placeTimeZone = null, compare = null,
+      timeZone = null, placeTimeZone = null, compare = null, disputed = null, scrollTo = null,
     }) {
       open();
       shownCode = info.code;
@@ -364,6 +433,11 @@ export function createCountryPanel(root, {
         where.append(document.createTextNode('📍 '), name, document.createTextNode(` · ${place.kind}`));
         parts.push(where);
       }
+      if (place && disputed && !atLabel) {
+        // today's borders, so left out when viewing the past
+        parts.push(disputeNote(place.name, disputed));
+        cite('Disputed borders: © OpenStreetMap contributors, Overture Maps (ODbL)');
+      }
       if (place && placeTimeZone) {
         parts.push(zoneLine(placeTimeZone, `${placeTimeZone.count > 1 ? 'Time zones' : 'Time zone'} in ${place.name}`));
       }
@@ -389,6 +463,7 @@ export function createCountryPanel(root, {
       }
       for (const s of ordered(detail?.sections || [], activeLayers)) {
         const section = el('section', 'country-section');
+        section.dataset.layer = s.layerId;
         if (s.layerId === NEWS_LAYER) {
           section.classList.add('country-news');
         }
@@ -405,7 +480,9 @@ export function createCountryPanel(root, {
         parts.push(section);
       }
       root.replaceChildren(...parts);
-      root.scrollTop = 0;
+      // e.g. a story picked from News impact's list: straight to the country's other news
+      const target = scrollTo && root.querySelector(`[data-layer="${scrollTo}"]`);
+      root.scrollTop = target ? target.offsetTop - 8 : 0;
       done();
     },
 
@@ -428,11 +505,7 @@ export function createCountryPanel(root, {
 
       const top = el('div', 'country-head');
       top.append(el('h2', null, past.title));
-      const close = el('button', 'icon-button', '×');
-      close.type = 'button';
-      close.setAttribute('aria-label', 'Close details');
-      close.addEventListener('click', onClose);
-      top.append(close);
+      top.append(...headButtons('Close details'));
       const meta = el('p', 'country-meta');
       meta.append(el('span', 'badge', `${past.year}`));
       if (past.summary?.url) {
@@ -539,11 +612,7 @@ export function createCountryPanel(root, {
 
       const top = el('div', 'country-head');
       top.append(el('h2', null, `✈ ${a.name}`));
-      const close = el('button', 'icon-button', '×');
-      close.type = 'button';
-      close.setAttribute('aria-label', 'Close details');
-      close.addEventListener('click', onClose);
-      top.append(close);
+      top.append(...headButtons('Close details'));
       const meta = el('p', 'country-meta');
       meta.append(el('span', 'badge', a.iata));
       const icao = el('span', 'badge', a.icao);
@@ -665,11 +734,7 @@ export function createCountryPanel(root, {
       const parts = [];
       const top = el('div', 'country-head');
       top.append(el('h2', null, `✈ ${card.airline?.iata ? `${card.airline.iata} ${card.number.slice(card.airline.iata.length)}` : card.number}`));
-      const close = el('button', 'icon-button', '×');
-      close.type = 'button';
-      close.setAttribute('aria-label', 'Close details');
-      close.addEventListener('click', onClose);
-      top.append(close);
+      top.append(...headButtons('Close details'));
       const meta = el('p', 'country-meta');
       if (card.airline?.name) {
         meta.append(el('span', null, card.airline.name));
@@ -790,6 +855,20 @@ export function createCountryPanel(root, {
       root.hidden = true;
       onSources([]);
       shownCode = null;
+    },
+
+    /** Phones: the Layers panel opened, so the card folds out of its way (unless the visitor folded it already). */
+    makeWayForLayers() {
+      if (!minimised) {
+        setMinimised('auto');
+      }
+    },
+
+    /** Phones: the Layers panel closed, so a card that folded only to make way for it comes back. */
+    layersClosed() {
+      if (minimised === 'auto') {
+        setMinimised(false);
+      }
     },
   };
 }

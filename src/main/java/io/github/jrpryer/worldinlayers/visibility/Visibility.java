@@ -81,8 +81,8 @@ public class Visibility {
 		List<Feature> features = data.features().stream()
 				.filter(f -> !hidden.contains(f.id()) && !hidden.contains(String.valueOf(f.properties().get("region"))))
 				.toList();
-		Summary summary = data.summary() == null ? null
-				: new Summary(data.summary().title(), visibleRows(data.summary().rows(), hidden));
+		Summary s = data.summary();
+		Summary summary = s == null ? null : new Summary(s.title(), visibleRows(s.rows(), hidden), s.lead(), s.feed());
 		return FeatureCollection.of(features, data.legend(), summary);
 	}
 

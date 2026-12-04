@@ -72,11 +72,24 @@ public record FeatureCollection(String type, List<Feature> features, Legend lege
 	public record Category(double value, String label) {
 	}
 
-	/** A small table shown under the layer's legend, e.g. the top 10 of something. */
-	public record Summary(String title, List<Row> rows) {
+	/**
+	 * A small table shown under the layer's legend, e.g. the top 10 of something.
+	 *
+	 * @param title heading of the table; null for none
+	 * @param lead  optional single line shown above the layer's options, label then value, e.g. "Most coverage in
+	 *              the last 72 hours: India (412)". Its id, if any, is a country the value selects when clicked.
+	 * @param feed  heading of the layer's scrollable list, loaded page by page from
+	 *              {@code GET /api/layers/{id}/feed} (see {@link io.github.jrpryer.worldinlayers.layers.DataLayer#feed});
+	 *              null for none
+	 */
+	public record Summary(String title, List<Row> rows, Row lead, String feed) {
 
 		public Summary {
 			rows = List.copyOf(rows);
+		}
+
+		public Summary(String title, List<Row> rows) {
+			this(title, rows, null, null);
 		}
 	}
 
