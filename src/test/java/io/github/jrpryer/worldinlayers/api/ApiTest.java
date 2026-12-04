@@ -225,6 +225,48 @@ class ApiTest {
 		mvc.perform(get("/api/countries/F1")).andExpect(status().isBadRequest());
 	}
 
+	// ---------------------------------------------------------------- dated flights and trips
+
+	@Test
+	void aTripTypedFromABookingIsTimedWithTheAirportsClocks() throws Exception {
+		// tests have no schedule key and never look anything up: the airports and times are the visitor's
+		mvc.perform(get("/api/trips").param("legs", "LX317@2026-12-20~frLHR~toZRH~dt0715~at1000~agB07,LX38@2026-12-20~frZRH~toSFO~dt1300~at1610~dgA62"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.schedules").value(false))
+				.andExpect(jsonPath("$.lookupsLeft").doesNotExist())
+				.andExpect(jsonPath("$.budgetWarning").doesNotExist())
+				.andExpect(jsonPath("$.legs.length()").value(2))
+				.andExpect(jsonPath("$.legs[0].source").value("booking"))
+				.andExpect(jsonPath("$.legs[0].from.timeZone").value("Europe/London"))
+				.andExpect(jsonPath("$.legs[0].minutes").value(105))
+				.andExpect(jsonPath("$.legs[1].zoneChange").value(-540))
+				.andExpect(jsonPath("$.connections[0].airport").value("ZRH"))
+				.andExpect(jsonPath("$.connections[0].minutes").value(180))
+				.andExpect(jsonPath("$.connections[0].level").value("ok"))
+				.andExpect(jsonPath("$.connections[0].arrivalGate").value("B07"))
+				.andExpect(jsonPath("$.connections[0].departureGate").value("A62"));
+	}
+
+	@Test
+	void aBadTripLinkIsRefusedWithTheReason() throws Exception {
+		mvc.perform(get("/api/trips").param("legs", "LX317@2026-13-40"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.detail").value("Not a date: 2026-13-40"));
+		mvc.perform(get("/api/trips").param("legs", "LX317@2026-12-20~dt9999")).andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void gateWalksAreNeverFetchedInTests() throws Exception {
+		mvc.perform(get("/api/airports/ZRH/walk").param("from", "B07").param("to", "A62"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.airport").value("ZRH"))
+				.andExpect(jsonPath("$.walk").doesNotExist())
+				.andExpect(jsonPath("$.problem").value(org.hamcrest.Matchers.containsString("aren't available here")))
+				.andExpect(jsonPath("$.source").value(org.hamcrest.Matchers.containsString("OpenStreetMap")));
+		mvc.perform(get("/api/airports/ZRH/walk").param("from", "B07;DROP").param("to", "A62")).andExpect(status().isBadRequest());
+		mvc.perform(get("/api/airports/QQQQ/walk").param("from", "B07").param("to", "A62")).andExpect(status().isNotFound());
+	}
+
 	@Test
 	void healthCheckIsUp() throws Exception {
 		mvc.perform(get("/actuator/health"))

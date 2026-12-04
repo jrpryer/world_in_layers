@@ -5,6 +5,7 @@
  * its name, and the picked place's with the regions it sits in.
  */
 import { flagUrl } from './flags.js';
+import { longDate, today } from './trips.js';
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -176,6 +177,268 @@ function ordered(sections, activeLayers) {
     return i >= 0 ? i : 1000;
   };
   return [...sections].sort((a, b) => rank(a) - rank(b));
+}
+
+// ------------------------------------------------------------------ trips (dated flights)
+
+/** AeroDataBox's status words, said plainly; null where there's nothing to say. */
+const STATUS_WORDS = {
+  Expected: 'Scheduled', CheckIn: 'Check-in open', Boarding: 'Boarding', GateClosed: 'Gate closed', Departed: 'Departed',
+  EnRoute: 'In the air', Delayed: 'Delayed', Approaching: 'Landing soon', Arrived: 'Landed', Canceled: 'Cancelled',
+  Diverted: 'Diverted', CanceledUncertain: 'May be cancelled',
+};
+
+/** "BA 286" from a leg (or flight card) and its airline's code. */
+function flightName(leg) {
+  const iata = leg.airline?.iata;
+  return iata && leg.number.startsWith(iata) ? `${iata} ${leg.number.slice(iata.length)}` : leg.number;
+}
+
+function textButton(text, onClick) {
+  const button = el('button', 'text-button', text);
+  button.type = 'button';
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+/** "2 h 05 min" */
+function durationText(minutes) {
+  const h = Math.floor(Math.abs(minutes) / 60);
+  const m = Math.abs(minutes) % 60;
+  return h ? `${h} h ${String(m).padStart(2, '0')} min` : `${m} min`;
+}
+
+/** "11:05", or "11:05 Fri 13 Mar" when it's not on the leg's own date. */
+function clockText(moment, legDate) {
+  const [date, time] = moment.local.split('T');
+  return date === legDate ? time : `${time} ${longDate(date, { year: false })}`;
+}
+
+/** The lines about one end's times: scheduled (or typed), expected when it differs, and actual once it happened. */
+function timeLines(stop, legDate, departing) {
+  const lines = [];
+  if (stop.scheduled) {
+    const line = el('span', 'flight-time', `${departing ? 'Departs' : 'Arrives'} ${clockText(stop.scheduled, legDate)}`);
+    if (stop.scheduled.source === 'booking') {
+      line.append(el('span', 'trip-typed', ' (your booking)'));
+    }
+    lines.push(line);
+  }
+  if (stop.expected && (!stop.scheduled || stop.expected.utc !== stop.scheduled.utc)) {
+    const late = stop.scheduled ? Math.round((Date.parse(stop.expected.utc) - Date.parse(stop.scheduled.utc)) / 60000) : 0;
+    const change = !stop.scheduled || late === 0 ? '' : late > 0 ? ` (${durationText(late)} late)` : ` (${durationText(-late)} early)`;
+    lines.push(el('span', late >= 15 ? 'flight-delay' : 'flight-time', `Expected ${clockText(stop.expected, legDate)}${change}`));
+  }
+  if (stop.actual) {
+    lines.push(el('span', 'flight-time', `${departing ? 'Took off' : 'Landed'} ${clockText(stop.actual, legDate)}`));
+  }
+  // AeroDataBox's forecast from how the flight usually runs: a guess, so shown apart and muted
+  else if (stop.predicted && !stop.expected && stop.scheduled) {
+    const late = Math.round((Date.parse(stop.predicted.utc) - Date.parse(stop.scheduled.utc)) / 60000);
+    const verb = departing ? 'leaves' : 'lands';
+    const text = Math.abs(late) < 5 ? `Usually ${verb} on time`
+      : `Usually ${verb} about ${clockText(stop.predicted, legDate)} (${durationText(Math.abs(late))} ${late > 0 ? 'late' : 'early'})`;
+    const line = el('span', 'flight-time trip-forecast', text);
+    line.title = "AeroDataBox's forecast from how this flight has run before";
+    lines.push(line);
+  }
+  return lines;
+}
+
+/** "Terminal 5 · Gate B42 · Check-in 501-520" or "Terminal 3 · Gate 12 · Belt 7". */
+function placesLine(stop) {
+  const bits = [
+    stop.terminal && `Terminal ${stop.terminal}`,
+    stop.gate && `Gate ${stop.gate}`,
+    stop.checkInDesk && `Check-in ${stop.checkInDesk}`,
+    stop.baggageBelt && `Belt ${stop.baggageBelt}`,
+  ].filter(Boolean);
+  return bits.length ? el('span', 'trip-gates', bits.join(' · ')) : null;
+}
+
+/** The airborne plane's altitude, speed, heading and progress, as rows for table(). */
+function liveRows(p, live, distanceKm) {
+  return [
+    ['Altitude', p.altitudeFt !== null ? `${p.altitudeFt.toLocaleString()} ft (${Math.round(p.altitudeFt * 0.3048).toLocaleString()} m)` : null],
+    ['Speed', p.speedKt ? `${Math.round(p.speedKt)} kt (${Math.round(p.speedKt * 1.852).toLocaleString()} km/h) over the ground` : null],
+    ['Heading', typeof p.track === 'number' ? `${Math.round(p.track)}°` : null],
+    ['Climbing', p.verticalRateFpm && Math.abs(p.verticalRateFpm) > 300 ? `${p.verticalRateFpm > 0 ? 'Climbing' : 'Descending'} ${Math.abs(p.verticalRateFpm).toLocaleString()} ft/min` : null],
+    ['Progress', typeof live.progress === 'number' && distanceKm
+      ? `${Math.round(live.progress * 100)}% · ${Math.round(live.flownKm).toLocaleString()} km flown, ${Math.round(distanceKm - live.flownKm).toLocaleString()} km to go`
+      : null],
+  ].filter(([, v]) => v);
+}
+
+/** "12 min ago", "3 h ago" */
+function agoText(iso) {
+  const minutes = Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000));
+  return minutes < 60 ? `${minutes} min ago` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h ago` : `${Math.round(minutes / 1440)} days ago`;
+}
+
+/** One flight of a trip: its two ends side by side, then its facts, live position, notes and an edit form. */
+function legSection(leg, { single, requests, onChange, pickAirport, refreshSeconds }) {
+  const section = el('section', 'country-section trip-leg');
+  const head = el('h3', null, single ? longDate(leg.date) : `${flightName(leg)} · ${longDate(leg.date, { year: false })}`);
+  const status = STATUS_WORDS[leg.status];
+  if (status) {
+    const bad = ['Delayed', 'Canceled', 'Diverted', 'CanceledUncertain'].includes(leg.status);
+    head.append(el('span', `trip-status${bad ? ' bad' : ''}`, status));
+  }
+  section.append(head);
+  if (!single && leg.airline?.name) {
+    section.append(el('p', 'trip-airline', leg.airline.name));
+  }
+  const route = el('div', 'flight-route');
+  for (const [stop, role, departing] of [[leg.from, 'From', true], [leg.to, 'To', false]]) {
+    const box = el('div', 'flight-end');
+    box.append(el('span', 'capital-label', role));
+    if (!stop) {
+      box.append(el('span', 'country-note', 'Unknown'));
+      route.append(box);
+      continue;
+    }
+    const code = el('strong', 'flight-code', stop.place.iata || stop.place.icao);
+    box.append(stop.airport && pickAirport ? pickButton(`Show ${stop.place.name}`, () => pickAirport(stop.airport.icao), code) : code);
+    box.append(el('span', 'flight-airport', [stop.place.name, stop.place.city].filter(Boolean).join(' · ')));
+    box.append(...timeLines(stop, leg.date, departing));
+    const where = placesLine(stop);
+    if (where) {
+      box.append(where);
+    }
+    if (stop.weather) {
+      const w = stop.weather;
+      box.append(el('span', 'flight-weather', [w.category, w.temperature?.split(',')[0], w.conditions].filter(Boolean).join(' · ')));
+    }
+    stop.status?.notices?.forEach((n) => box.append(el('span', 'flight-delay', n)));
+    route.append(box);
+  }
+  section.append(route);
+
+  const facts = [
+    ['Flight time', typeof leg.minutes === 'number' ? durationText(leg.minutes) : null],
+    ['Distance', leg.distanceKm ? `${Math.round(leg.distanceKm).toLocaleString()} km (${Math.round(leg.distanceKm / 1.609).toLocaleString()} mi)` : null],
+    ['Time zones', typeof leg.zoneChange === 'number'
+      ? (leg.zoneChange === 0 ? 'No change' : `${leg.zoneChange > 0 ? '+' : '−'}${durationText(leg.zoneChange).replace(' 00 min', '')} at arrival`) : null],
+    ['Aircraft', [leg.aircraft, leg.registration].filter(Boolean).join(' · ') || null],
+  ].filter(([, v]) => v);
+  if (facts.length) {
+    section.append(table(facts));
+  }
+  const p = leg.live?.position;
+  if (p && !p.onGround) {
+    section.append(el('p', 'trip-live', 'In the air now'), table(liveRows(p, leg.live, leg.distanceKm)),
+      el('p', 'source', `Position heard ${Math.round(p.seenSeconds)} s ago · updates every ${refreshSeconds} s`));
+  }
+  else if (p?.onGround) {
+    section.append(el('p', 'trip-live', 'The plane is broadcasting from the ground.'));
+  }
+  leg.notes.forEach((n) => section.append(el('p', 'country-note', n)));
+  if (leg.scheduleAsOf) {
+    section.append(el('p', 'source', `Schedule checked ${agoText(leg.scheduleAsOf)}`));
+  }
+
+  // what the visitor can type from their booking: times and airports only where there's no schedule
+  const request = requests[leg.request];
+  const edit = el('form', 'trip-edit');
+  edit.hidden = true;
+  const fields = [];
+  const field = (label, key, { type = 'text', pattern, size = 6, value } = {}) => {
+    const wrap = el('label', 'trip-field', label);
+    const input = el('input');
+    input.type = type;
+    input.size = size;
+    if (pattern) {
+      input.pattern = pattern;
+    }
+    input.value = value ?? request[key] ?? '';
+    wrap.append(input);
+    fields.push([key, input, type]);
+    return wrap;
+  };
+  const time = (hhmm) => (hhmm ? `${hhmm.slice(0, -2).padStart(2, '0')}:${hhmm.slice(-2)}` : '');
+  if (leg.source !== 'schedule') {
+    edit.append(field('From', 'from', { pattern: '[A-Za-z0-9]{3,4}', size: 4 }), field('To', 'to', { pattern: '[A-Za-z0-9]{3,4}', size: 4 }),
+      field('Departs', 'departs', { type: 'time', value: time(request.departs) }), field('Arrives', 'arrives', { type: 'time', value: time(request.arrives) }));
+  }
+  edit.append(field('Dep. terminal', 'departureTerminal', { pattern: '[A-Za-z0-9\\-]{1,8}', size: 3 }),
+    field('Dep. gate', 'departureGate', { pattern: '[A-Za-z0-9\\-]{1,8}', size: 4 }),
+    field('Arr. terminal', 'arrivalTerminal', { pattern: '[A-Za-z0-9\\-]{1,8}', size: 3 }),
+    field('Arr. gate', 'arrivalGate', { pattern: '[A-Za-z0-9\\-]{1,8}', size: 4 }));
+  const save = el('button', 'text-button', 'Save');
+  save.type = 'submit';
+  edit.append(save, textButton('Cancel', () => {
+    edit.hidden = true;
+  }));
+  edit.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const changed = { ...request };
+    for (const [key, input, type] of fields) {
+      const v = input.value.trim();
+      changed[key] = type === 'time' ? v.replace(':', '') : key === 'from' || key === 'to' ? v.toUpperCase() : v;
+    }
+    edit.hidden = true;
+    onChange(requests.map((r, i) => (i === leg.request ? changed : r)));
+  });
+  const actions = el('p', 'trip-actions');
+  actions.append(textButton(leg.source === 'schedule' ? 'Type gates' : 'Type times & gates', () => {
+    edit.hidden = !edit.hidden;
+    edit.querySelector('input')?.focus();
+  }));
+  actions.append(textButton(requests.length > 1 ? 'Remove this flight' : 'Remove', () => onChange(requests.filter((_, i) => i !== leg.request))));
+  section.append(actions, edit);
+  return section;
+}
+
+/** Between two legs: the time to connect, how comfortable that is, and the walk between gates (filled in later). */
+function connectionBox(c, index) {
+  const level = c.level.replace(/\s+/g, '-');
+  const box = el('div', `trip-connection level-${level}`);
+  const where = c.airport ? ` at ${c.airport}` : '';
+  box.append(el('strong', null, typeof c.minutes === 'number' && c.minutes >= 0 ? `${durationText(c.minutes)} to connect${where}` : `Connection${where}`));
+  box.append(el('span', 'trip-advice', c.advice));
+  const walk = el('span', 'trip-walk');
+  walk.dataset.walk = String(index);
+  if (c.level !== 'change airports') {
+    walk.textContent = c.arrivalGate && c.departureGate
+      ? `Walk from gate ${c.arrivalGate} to gate ${c.departureGate}: working it out…`
+      : 'With both gates (arrival and next departure), the walk between them is worked out too.';
+  }
+  box.append(walk);
+  return box;
+}
+
+/** "Add a flight": a number and a date, joined to the trip (the next day's connection, say). */
+function addFlightForm(requests, onChange) {
+  const form = el('form', 'trip-add');
+  form.append(el('span', 'capital-label', 'Add a flight'));
+  const number = el('input');
+  number.placeholder = 'BA117';
+  number.size = 7;
+  number.required = true;
+  number.setAttribute('aria-label', 'Flight number');
+  const date = el('input');
+  date.type = 'date';
+  date.required = true;
+  date.value = requests.at(-1)?.date || today();
+  date.setAttribute('aria-label', 'Date it departs');
+  const add = el('button', 'text-button', 'Add');
+  add.type = 'submit';
+  const problem = el('span', 'country-note');
+  form.append(number, date, add, problem);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const n = number.value.replace(/[\s-]/g, '').toUpperCase();
+    if (!/^[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}$/.test(n)) {
+      problem.textContent = 'A flight number is like BA117.';
+      return;
+    }
+    if (requests.length >= 8) {
+      problem.textContent = 'A trip has at most 8 flights.';
+      return;
+    }
+    onChange([...requests, { number: n, date: date.value }]);
+  });
+  return form;
 }
 
 export function createCountryPanel(root, {
@@ -736,7 +999,7 @@ export function createCountryPanel(root, {
      * @param zones { from, to } standard UTC offsets of the two airports (hours), or null
      * @param localTime (offset) => "09:32 standard time"
      */
-    showFlight(card, { zones = {}, localTime = () => null, onPickAirport: pickAirport, refreshSeconds = 30 } = {}) {
+    showFlight(card, { zones = {}, localTime = () => null, onPickAirport: pickAirport, refreshSeconds = 30, onDate = null } = {}) {
       open();
       shownCode = `flight:${card.number}`;
       root.style.opacity = '1';
@@ -794,6 +1057,25 @@ export function createCountryPanel(root, {
       }
       parts.push(facts);
 
+      if (onDate) {
+        // a dated flight: that day's schedule, gates and connections (a trip of one)
+        const dated = el('form', 'trip-add');
+        dated.append(el('span', 'capital-label', 'Flying on a date?'));
+        const date = el('input');
+        date.type = 'date';
+        date.required = true;
+        date.value = today();
+        date.setAttribute('aria-label', 'Date it departs');
+        const go = el('button', 'text-button', 'Show that day');
+        go.type = 'submit';
+        dated.append(date, go);
+        dated.addEventListener('submit', (event) => {
+          event.preventDefault();
+          onDate(card.number, date.value);
+        });
+        parts.push(dated);
+      }
+
       const live = el('section', 'country-section');
       const p = card.live?.position;
       if (p && !p.onGround) {
@@ -842,6 +1124,89 @@ export function createCountryPanel(root, {
         'US delays: FAA National Airspace System status');
       root.replaceChildren(...parts);
       done();
+    },
+
+    /**
+     * A trip's card (GET /api/trips; dated flights): each leg's airports, scheduled and expected times,
+     * terminals, gates and belts, status, and around the day its weather, delays and live position; between
+     * legs the connection time with a warning when it's short, and the walk between gates (setTripWalk).
+     *
+     * @param token    the trip as the link has it
+     * @param requests the link's legs (trips.js parseTrip), which the forms change
+     * @param onChange (requests) => the trip changed (a flight added or removed, times or gates typed); [] closes it
+     * @param saved    whether it's in My trips; onSave / onForget keep it there or let it go
+     */
+    showTrip(card, { token, requests, saved = false, onPickAirport: pickAirport, onChange, onSave, onForget, refreshSeconds = 60 } = {}) {
+      open();
+      shownCode = `trip:${token}`;
+      root.style.opacity = '1';
+      const parts = [];
+      const single = card.legs.length === 1;
+      const top = el('div', 'country-head');
+      top.append(el('h2', null, single ? `✈ ${flightName(card.legs[0])}` : `Trip · ${card.legs.length} flights`));
+      top.append(...headButtons('Close details'));
+      const meta = el('p', 'country-meta');
+      const dates = card.legs.map((l) => l.date).sort();
+      meta.append(el('span', null, dates[0] === dates.at(-1) ? longDate(dates[0]) : `${longDate(dates[0])} – ${longDate(dates.at(-1))}`));
+      if (single && card.legs[0].airline?.name) {
+        meta.append(el('span', null, card.legs[0].airline.name));
+      }
+      parts.push(top, meta);
+      if (card.scheduleNote) {
+        parts.push(el('p', 'country-note trip-schedule-note', card.scheduleNote));
+      }
+      if (card.budgetWarning) {
+        parts.push(el('p', 'country-note trip-budget-warning', card.budgetWarning));
+      }
+      card.legs.forEach((leg, i) => {
+        if (i > 0) {
+          parts.push(connectionBox(card.connections[i - 1], i - 1));
+        }
+        parts.push(legSection(leg, { single, requests, onChange, pickAirport, refreshSeconds }));
+      });
+      parts.push(addFlightForm(requests, onChange));
+      const keep = el('p', 'trip-keep');
+      if (saved) {
+        keep.append(el('span', null, 'In My trips ✓ '), textButton('Remove from My trips', onForget));
+      }
+      else {
+        keep.append(textButton('Save to My trips', onSave));
+      }
+      keep.append(el('span', 'source', ' Kept in this browser only. The link holds the whole trip too.'));
+      parts.push(keep);
+      if (card.legs.some((l) => l.source === 'schedule')) {
+        cite('Flight schedules: AeroDataBox');
+      }
+      cite('Routes and aircraft: adsbdb', 'Live positions: adsb.lol (ODbL)', 'Weather: NOAA Aviation Weather Center',
+        'US delays: FAA National Airspace System status', 'Airport time zones: mwgg/Airports (MIT)');
+      if (card.connections.some((c) => c.arrivalGate && c.departureGate)) {
+        cite('Gate walks: © OpenStreetMap contributors (ODbL), via the Overpass API');
+      }
+      root.replaceChildren(...parts);
+      done();
+    },
+
+    /** Fills in a connection's walk between gates once it's worked out: { from, to, walk, problem } or a message. */
+    setTripWalk(index, answer) {
+      const line = root.querySelector(`[data-walk="${index}"]`);
+      if (!line) {
+        return;
+      }
+      if (typeof answer === 'string') {
+        line.textContent = answer;
+        return;
+      }
+      const w = answer.walk;
+      line.textContent = w
+        ? `Walk from gate ${answer.from} to gate ${answer.to}: about ${w.minutes} min (${w.meters.toLocaleString()} m) along OpenStreetMap's walkways, `
+          + 'not counting security, passport control or trains.' + (w.note ? ` ${w.note}` : '')
+        : answer.problem;
+    },
+
+    /** Whether the visitor is typing into the card (a refresh would lose it). */
+    isEditing() {
+      const a = document.activeElement;
+      return Boolean(root.querySelector('.trip-edit:not([hidden])')) || (root.contains(a) && /^(INPUT|SELECT|TEXTAREA)$/.test(a?.tagName));
     },
 
     /** Updates the airport card's "Traffic nearby" line in place, without redrawing (or scrolling) the card. */

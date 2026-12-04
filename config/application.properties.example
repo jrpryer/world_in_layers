@@ -11,3 +11,8 @@
 # Tables are created and updated automatically by Flyway (src/main/resources/db/migration) at startup.
 
 spring.datasource.password=<the world_in_layers role's password>
+
+# Optional: dated flights' scheduled times and gates (decision D37). Subscribe to AeroDataBox's free Basic plan
+# on RapidAPI (rapidapi.com/aedbx-aedbx/api/aerodatabox) and paste its key here; without one, visitors type the
+# times from their booking.
+#aerodatabox.key=

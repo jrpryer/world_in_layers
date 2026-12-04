@@ -21,7 +21,7 @@ Everything server-side lives in [`deploy/`](deploy/):
 | `sql/02-reset-database.sql` | Build the database anew (deletes everything in it) |
 | `sql/03-check-database.sql` | Health report: versions, migrations applied, news collected |
 | `world-in-layers.service` | Runs the app under systemd, as its own unprivileged user |
-| `env.example` | The app's settings (database login, port) |
+| `env.example` | The app's settings (database login, port, optional schedule key) |
 | `deploy.sh` | Pull, build, install, restart, check, and roll back if it fails |
 | `world-in-layers-backup.service` / `.timer` | Nightly database backup, the last 14 kept |
 | `cloudflared.yml.example` | The tunnel's settings, if you'd rather keep them in a file than in the dashboard |

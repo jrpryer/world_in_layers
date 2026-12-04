@@ -579,9 +579,11 @@ export function createGlobe({
         // size comparisons: bright copies above the data layers, dragged about (wireEvents)
         { id: 'compare-fill', type: 'fill', source: 'compare', paint: { 'fill-color': ['get', 'color'], 'fill-opacity': 0.55 } },
         { id: 'compare-line', type: 'line', source: 'compare', paint: { 'line-color': ['get', 'color'], 'line-width': 1.5 } },
-        { id: 'route-halo', type: 'line', source: 'route', paint: { 'line-color': t.surface, 'line-width': 5 } },
+        { id: 'route-halo', type: 'line', source: 'route', filter: ['!=', ['get', 'walk'], true], paint: { 'line-color': t.surface, 'line-width': 5 } },
         { id: 'route-flown', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], true], paint: { 'line-color': t.travel, 'line-width': 2.5 } },
         { id: 'route-ahead', type: 'line', source: 'route', filter: ['==', ['get', 'flown'], false], paint: { 'line-color': t.travel, 'line-width': 2.5, 'line-dasharray': [2, 2] } },
+        // a trip's walk between two gates, dotted (seen at airport scale)
+        { id: 'route-walk', type: 'line', source: 'route', filter: ['==', ['get', 'walk'], true], layout: { 'line-cap': 'round' }, paint: { 'line-color': t.travel, 'line-width': 3.5, 'line-dasharray': [0.1, 2] } },
         ...detailLabels(t),
         { id: 'compare-label', type: 'symbol', source: 'compare-labels',
           layout: { 'text-field': ['get', 'label'], 'text-font': ['Noto Sans Bold'], 'text-size': 12, 'text-allow-overlap': true },
@@ -835,9 +837,17 @@ export function createGlobe({
       const flown = unwrap(flight.flown);
       // the part ahead starts where the part flown ends, in the same run of longitudes
       const ahead = unwrap([...(flown.length ? [flown.at(-1)] : []), ...(flight.ahead || [])]);
-      for (const [coords, isFlown] of [[flown, true], [ahead, false]]) {
+      // a trip's other legs: flown ones solid, the rest dashed
+      const lines = [[flown, true], [ahead, false], ...(flight.done || []).map((p) => [unwrap(p), true]),
+        ...(flight.others || []).map((p) => [unwrap(p), false])];
+      for (const [coords, isFlown] of lines) {
         if (coords.length > 1) {
           features.push({ type: 'Feature', properties: { flown: isFlown }, geometry: { type: 'LineString', coordinates: coords } });
+        }
+      }
+      for (const path of flight.walks || []) {
+        if (path.length > 1) {
+          features.push({ type: 'Feature', properties: { walk: true }, geometry: { type: 'LineString', coordinates: path } });
         }
       }
       for (const end of flight.ends) {
@@ -1122,6 +1132,7 @@ export function createGlobe({
     paint('route-halo', 'line-color', t.surface);
     paint('route-flown', 'line-color', t.travel);
     paint('route-ahead', 'line-color', t.travel);
+    paint('route-walk', 'line-color', t.travel);
     for (const entry of dataLayers.values()) {
       entry.colorKey = null; // recoloured by syncDataLayers, each in its own palette from main.js
     }

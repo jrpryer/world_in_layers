@@ -15,6 +15,7 @@ import { createCountryPanel } from './country-panel.js';
 import { readState, writeState } from './state.js';
 import { api, getJson } from './api.js';
 import { createSearch } from './search.js';
+import { forgetTrip, isSaved, parseTrip, replaceSavedTrip, saveTrip, savedTrips, tripLabel, tripToken } from './trips.js';
 import { createGlobe, DETAIL_ATTRIBUTION } from './globe.js';
 import { flagsFor, hasFlag } from './flags.js';
 import { capitalsOf, fold, loadAirports, loadPlaces } from './places.js';
@@ -896,6 +897,11 @@ async function selectFlight(number, { fit = true } = {}) {
   if (state.flight !== n) {
     flightTrack = [];
   }
+  if (state.trip) {
+    clearTimeout(tripTimer);
+    state.trip = null;
+    tripCard = null;
+  }
   state.flight = n;
   state.airport = null;
   state.country = null;
@@ -986,18 +992,267 @@ async function showFlightCard(controller = countryController) {
     localTime: (offset) => (offset === null ? null : standardTime(offset)),
     onPickAirport: (code) => selectAirport(code),
     refreshSeconds: FLIGHT_REFRESH_MS / 1000,
+    onDate: (number, date) => selectTrip(`${number}@${date}`),
   });
 }
 
+/** Lets go of the open flight or trip (and its route on the map). */
 function clearFlight() {
   clearTraffic();
   clearTimeout(flightTimer);
+  clearTimeout(tripTimer);
   state.flight = null;
+  state.trip = null;
   flightCard = null;
+  tripCard = null;
   flightTrack = [];
   if (currentRoute) {
     setRoute(null);
   }
+}
+
+// ------------------------------------------------------------------ trips (dated flights)
+
+/** The trip card's latest answer (GET /api/trips), and its gate walks as they come in. */
+let tripCard = null;
+let tripTimer = 0;
+const TRIP_REFRESH_MS = 60_000;
+/** Walks between gates, by "airport|from|to": the answer ({ walk, problem }) or a message. */
+const tripWalks = new Map();
+
+/**
+ * Opens a trip's card: one or more flights, each a number on a date ("BA286@2027-03-12,BA117@2027-03-13"; see
+ * trips.js), with their schedules, connections and walks between gates, and the legs drawn on the map.
+ */
+async function selectTrip(token, { fit = true } = {}) {
+  if (!parseTrip(token)) {
+    return;
+  }
+  makeRoomForCard();
+  hidePopup();
+  clearFlight();
+  state.trip = token;
+  state.airport = null;
+  state.country = null;
+  noteSelection();
+  state.past = null;
+  currentPlace = null;
+  basemap.setSelected(null);
+  basemap.setSelectedPast(null);
+  basemap.setSelectedPlaces([]);
+  setPin(null);
+  countryPanel.showLoading({ name: tripLabel(parseTrip(token)), code: `trip:${token}` });
+  writeState(state);
+  await refreshTrip({ fit });
+}
+
+async function refreshTrip({ fit = false } = {}) {
+  clearTimeout(tripTimer);
+  const token = state.trip;
+  if (!token) {
+    return;
+  }
+  countryController?.abort();
+  const controller = new AbortController();
+  countryController = controller;
+  let card;
+  try {
+    card = await getJson(`/api/trips?legs=${encodeURIComponent(token)}`, { signal: controller.signal });
+  }
+  catch (err) {
+    if (!controller.signal.aborted && state.trip === token) {
+      tripCard = null;
+      setRoute(null);
+      countryPanel.showError({ name: tripLabel(parseTrip(token)), code: `trip:${token}` }, err.message);
+    }
+    return;
+  }
+  if (controller.signal.aborted || state.trip !== token) {
+    return;
+  }
+  tripCard = card;
+  announceBudget(card);
+  const route = tripRoute(card);
+  setRoute(route);
+  if (fit) {
+    const path = [...route.flown, ...route.ahead, ...route.done.flat(), ...route.others.flat()];
+    if (path.length) {
+      if (is3d()) {
+        flyGlobeLike(() => basemap.fitPath(view, path, countryPadding(), { animate: false }));
+      }
+      else {
+        basemap.fitPath(view, path, countryPadding());
+      }
+    }
+  }
+  // a form being typed into stays as it is: the card is redrawn next time
+  if (!countryPanel.isEditing() || fit) {
+    showTripCard();
+  }
+  // around the day of travel (a live plane, or weather shown), the card keeps itself up to date
+  const near = card.legs.some((l) => l.live || l.from?.weather || l.to?.weather);
+  if (near && state.trip === token) {
+    tripTimer = setTimeout(() => refreshTrip(), TRIP_REFRESH_MS);
+  }
+}
+
+/** Which budget warning has popped up this visit: "low", then "out" when none are left. */
+let announcedBudget = null;
+
+/** The month's schedule lookups running low (or out): a pop-up, once a visit for each. The card keeps the line. */
+function announceBudget(card) {
+  if (!card.budgetWarning) {
+    return;
+  }
+  const kind = card.lookupsLeft === 0 ? 'out' : 'low';
+  if (announcedBudget !== kind) {
+    announcedBudget = kind;
+    showToast(card.budgetWarning);
+  }
+}
+
+let toastTimer = 0;
+
+/** A short message at the top of the map, gone after 15 seconds or when closed. */
+function showToast(text) {
+  let toast = $('toast');
+  if (!toast) {
+    toast = document.createElement('div');
+    toast.id = 'toast';
+    toast.className = 'toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    document.body.append(toast);
+  }
+  const message = document.createElement('p');
+  message.textContent = text;
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.textContent = '×';
+  close.setAttribute('aria-label', 'Dismiss');
+  const hide = () => {
+    toast.hidden = true;
+  };
+  close.addEventListener('click', hide);
+  toast.replaceChildren(message, close);
+  toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hide, 15_000);
+}
+
+function showTripCard() {
+  const card = tripCard;
+  const token = state.trip;
+  if (!card || !token) {
+    return;
+  }
+  const requests = parseTrip(token);
+  countryPanel.showTrip(card, {
+    token, requests, saved: isSaved(token),
+    onPickAirport: (code) => selectAirport(code),
+    refreshSeconds: TRIP_REFRESH_MS / 1000,
+    onChange: (changed) => {
+      if (!changed.length) {
+        clearCountry();
+        return;
+      }
+      const next = tripToken(changed);
+      replaceSavedTrip(token, next, tripLabel(changed));
+      selectTrip(next, { fit: false });
+    },
+    onSave: () => {
+      saveTrip(token, tripLabel(requests));
+      showTripCard();
+    },
+    onForget: () => {
+      forgetTrip(token);
+      showTripCard();
+    },
+  });
+  loadTripWalks(card);
+}
+
+/** The walk between gates for each connection that has both, from OpenStreetMap (once per pair of gates). */
+function loadTripWalks(card) {
+  card.connections.forEach((c, i) => {
+    if (!c.arrivalGate || !c.departureGate || !c.airport || c.level === 'change airports') {
+      return;
+    }
+    const key = `${c.airport}|${c.arrivalGate}|${c.departureGate}`;
+    if (tripWalks.has(key)) {
+      const known = tripWalks.get(key);
+      if (known !== null) {
+        countryPanel.setTripWalk(i, known);
+      }
+      return;
+    }
+    tripWalks.set(key, null); // asked
+    const url = `/api/airports/${encodeURIComponent(c.airport)}/walk?from=${encodeURIComponent(c.arrivalGate)}&to=${encodeURIComponent(c.departureGate)}`;
+    getJson(url)
+      .then((answer) => {
+        if (answer.temporary) {
+          tripWalks.delete(key); // OpenStreetMap's servers were busy: asked again at the next refresh
+        }
+        else {
+          tripWalks.set(key, answer);
+        }
+        if (tripCard === card) {
+          countryPanel.setTripWalk(i, answer);
+          setRoute(tripRoute(card));
+        }
+      })
+      .catch((err) => {
+        tripWalks.delete(key); // asked again next time
+        if (tripCard === card) {
+          countryPanel.setTripWalk(i, `Couldn't work out the walk: ${err.message}`);
+        }
+      });
+  });
+}
+
+/**
+ * A trip on the map: each leg's great circle (flown ones solid, the rest dashed; the one in the air split at
+ * the plane), its airports, and the walks between gates that are known.
+ */
+function tripRoute(card) {
+  const route = { flown: [], ahead: [], ends: [], plane: null, done: [], others: [], walks: [] };
+  const seen = new Set();
+  for (const leg of card.legs) {
+    const o = leg.from?.place;
+    const d = leg.to?.place;
+    for (const p of [o, d]) {
+      const code = p && (p.iata || p.icao);
+      if (code && !seen.has(code)) {
+        seen.add(code);
+        route.ends.push({ lonLat: [p.lon, p.lat], label: code });
+      }
+    }
+    if (!o || !d) {
+      continue;
+    }
+    const from = [o.lon, o.lat];
+    const to = [d.lon, d.lat];
+    const p = leg.live?.position;
+    if (p && !p.onGround && !route.plane) {
+      route.plane = { lonLat: [p.lon, p.lat], track: p.track };
+      route.flown = greatCircle(from, route.plane.lonLat, 48);
+      route.ahead = greatCircle(route.plane.lonLat, to, 48);
+    }
+    else if (leg.to?.actual || leg.status === 'Arrived') {
+      route.done.push(greatCircle(from, to));
+    }
+    else {
+      route.others.push(greatCircle(from, to));
+    }
+  }
+  card.connections.forEach((c) => {
+    const answer = tripWalks.get(`${c.airport}|${c.arrivalGate}|${c.departureGate}`);
+    if (answer?.walk?.path?.length > 1) {
+      route.walks.push(answer.walk.path);
+    }
+  });
+  return route;
 }
 
 function clearCountry() {
@@ -1312,6 +1567,10 @@ async function zonesOfPlace(place) {
 async function refreshCountry() {
   if (state.flight) {
     showFlightCard();
+    return;
+  }
+  if (state.trip) {
+    showTripCard();
     return;
   }
   if (state.airport) {
@@ -2265,8 +2524,12 @@ setInterval(loadUpdateStatus, 5 * 60000); // pick up scheduled collections and o
 
 createSearch({
   input: $('country-search'), list: $('search-results'),
+  saved: savedTrips,
   onPick: (place) => {
-    if (place.flight) {
+    if (place.trip) {
+      selectTrip(place.trip);
+    }
+    else if (place.flight) {
       selectFlight(place.flight);
     }
     else if (place.airport) {
@@ -2788,6 +3051,9 @@ async function start() {
   let late = false; // a country that can only be selected once the detailed shapes are in
   if (state.flight) {
     selectFlight(state.flight, { fit: !linkHasView });
+  }
+  else if (state.trip) {
+    selectTrip(state.trip, { fit: !linkHasView });
   }
   else if (state.airport) {
     selectAirport(state.airport, { fit: !linkHasView });

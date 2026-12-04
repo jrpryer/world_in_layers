@@ -196,6 +196,10 @@ export function createBasemap(getTheme) {
         new ol.style.Style({ stroke: new ol.style.Stroke({ color: t.travel, width: 2.5, lineDash: feature.get('flown') ? undefined : [6, 6] }) }),
       ];
     }
+    if (role === 'walk') {
+      // the walk between two gates of a trip's connection: dotted, inside the airport
+      return new ol.style.Style({ stroke: new ol.style.Stroke({ color: t.travel, width: 3, lineDash: [1, 5], lineCap: 'round' }) });
+    }
     if (role === 'plane') {
       return new ol.style.Style({
         text: new ol.style.Text({
@@ -596,16 +600,24 @@ export function createBasemap(getTheme) {
 
     /**
      * Draws a flight, or clears it with null: { flown: [[lon, lat]...], ahead: [[lon, lat]...], ends: [{ lonLat,
-     * label }], plane: { lonLat, track } | null }. The part flown is solid, the rest dashed.
+     * label }], plane: { lonLat, track } | null }. The part flown is solid, the rest dashed. A trip adds its other
+     * legs: done (flown, solid) and others (dashed), each a list of paths, and walks between gates (dotted).
      */
     setRoute(flight) {
       routeSource.clear(true);
       if (!flight) {
         return;
       }
-      for (const [path, flown] of [[flight.flown, true], [flight.ahead, false]]) {
+      const lines = [[flight.flown, true], [flight.ahead, false], ...(flight.done || []).map((p) => [p, true]),
+        ...(flight.others || []).map((p) => [p, false])];
+      for (const [path, flown] of lines) {
         if (path?.length > 1) {
           routeSource.addFeature(new ol.Feature({ geometry: new ol.geom.MultiLineString(splitAtAntimeridian(path)), role: 'line', flown }));
+        }
+      }
+      for (const path of flight.walks || []) {
+        if (path.length > 1) {
+          routeSource.addFeature(new ol.Feature({ geometry: new ol.geom.LineString(path.map((p) => ol.proj.fromLonLat(p, EQUAL_EARTH))), role: 'walk' }));
         }
       }
       for (const end of flight.ends) {

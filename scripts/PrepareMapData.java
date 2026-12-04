@@ -97,6 +97,9 @@ public class PrepareMapData {
 		if (what.equals("all") || what.equals("airports")) {
 			prepareAirports();
 		}
+		if (what.equals("all") || what.equals("airportzones")) {
+			prepareAirportZones();
+		}
 		if (what.equals("all") || what.equals("travelfacts")) {
 			prepareTravelFacts();
 		}
@@ -341,6 +344,33 @@ public class PrepareMapData {
 		Path target = Path.of("src", "main", "resources", "static", "data", "airports.json");
 		Files.writeString(target, Json.write(out), StandardCharsets.UTF_8);
 		System.out.printf("Wrote %,d airports to %s (%,d KB)%n", airports.size(), target, Files.size(target) / 1024);
+	}
+
+	static final String AIRPORT_ZONES = "https://raw.githubusercontent.com/mwgg/Airports/master/airports.json";
+
+	/**
+	 * Writes data/airport-zones.tsv for dated flights: each airport's time-zone name (IANA, e.g.
+	 * "Europe/London"), so a time typed from a booking ("dep 11:05") becomes a moment, with summer time, and a
+	 * connection can be timed. From mwgg/Airports (MIT licence, ~9 MB): every airport there with an IATA code
+	 * and a zone, one "ICAO, IATA, zone" line each (about 7,000). Our own time zones are standard time only.
+	 */
+	static void prepareAirportZones() throws Exception {
+		Map<?, ?> all = (Map<?, ?>) Json.parse(download(AIRPORT_ZONES));
+		java.util.TreeMap<String, String> lines = new java.util.TreeMap<>();
+		for (Object value : all.values()) {
+			Map<?, ?> a = (Map<?, ?>) value;
+			String icao = String.valueOf(a.get("icao")).strip();
+			String iata = a.get("iata") == null ? "" : String.valueOf(a.get("iata")).strip();
+			String tz = a.get("tz") == null ? "" : String.valueOf(a.get("tz")).strip();
+			if (iata.matches("[A-Z0-9]{3}") && icao.matches("[A-Z0-9]{3,4}") && !tz.isEmpty()) {
+				java.time.ZoneId.of(tz); // fails loudly on a name Java doesn't know
+				lines.put(icao, icao + "\t" + iata + "\t" + tz);
+			}
+		}
+		Path target = Path.of("src", "main", "resources", "data", "airport-zones.tsv");
+		Files.writeString(target, "# ICAO\tIATA\ttime zone. From mwgg/Airports (MIT), fetched " + LocalDate.now()
+				+ " by scripts/PrepareMapData.java airportzones\n" + String.join("\n", lines.values()) + "\n", StandardCharsets.UTF_8);
+		System.out.printf("Wrote %,d airport time zones to %s (%,d KB)%n", lines.size(), target, Files.size(target) / 1024);
 	}
 
 	/** A whole number from a CSV cell, or null when it's blank or not a number. */

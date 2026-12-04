@@ -9,6 +9,7 @@
  *   ?at=1960&past=365   (the Soviet Union as it was on 1 January 1960)
  *   ?layers=airports&airport=JFK   (an airport's card)
  *   ?flight=AA100   (a flight's card and route; the Flights tool)
+ *   ?trip=BA286@2027-03-12,BA117@2027-03-13~dg22   (dated flights strung into a trip; trips.js has the format)
  *   ?mode=3d&lock=1   (the globe, kept: zooming never switches between the flat map and the globe by itself)
  *   ?compare=US@20.50/12.00,IN@...   (size comparisons: bright copies of the US and India, moved over Africa)
  *   ?colors=news-impact@2f9e44   (a layer recoloured from its legend: News impact in green)
@@ -56,6 +57,8 @@ export function readState(search = window.location.search) {
     airport: /^[A-Za-z0-9]{3,4}$/.test(params.get('airport') || '') ? params.get('airport').toUpperCase() : null,
     // a flight's card, by its number, e.g. flight=AA100
     flight: /^[A-Za-z0-9]{3,8}$/.test(params.get('flight') || '') ? params.get('flight').toUpperCase() : null,
+    // dated flights, e.g. trip=BA286@2027-03-12,BA117@2027-03-13 (checked properly by trips.js and the server)
+    trip: /^[A-Za-z0-9@~,\-]{12,600}$/.test(params.get('trip') || '') ? params.get('trip') : null,
     // size-comparison copies: a country or region code and where its middle is now, e.g. compare=US@20.50/12.00,FR@...
     // ...and its colour, if the visitor changed it: compare=US@20.50/12.00@2f9e44
     compare: (params.get('compare') || '').split(',').map((entry) => {
@@ -97,6 +100,9 @@ export function writeState(state) {
     if (state.flight) {
       params.set('flight', state.flight);
     }
+    if (state.trip) {
+      params.set('trip', state.trip);
+    }
     if (state.compare?.length) {
       params.set('compare', state.compare
         .map((c) => `${c.code}@${c.to[0].toFixed(2)}/${c.to[1].toFixed(2)}${c.color ? `@${c.color.slice(1)}` : ''}`).join(','));
@@ -124,7 +130,7 @@ export function writeState(state) {
       const [x, y] = state.view.center;
       params.set('view', `${state.view.zoom.toFixed(2)}/${Math.round(x)}/${Math.round(y)}`);
     }
-    const query = params.toString().replaceAll('%2C', ',').replaceAll('%2F', '/').replaceAll('%40', '@');
+    const query = params.toString().replaceAll('%2C', ',').replaceAll('%2F', '/').replaceAll('%40', '@').replaceAll('%7E', '~');
     history.replaceState(null, '', `${window.location.pathname}?${query}`);
   }, 150);
 }

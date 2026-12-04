@@ -7,6 +7,7 @@
  * (countries, then capitals and regions, big cities, states, other cities by population, then physical features).
  */
 import { fold, loadPlaces, loadAirports } from './places.js';
+import { longDate, parseDate } from './trips.js';
 
 const AIRPORT_KIND = { L: 'large airport', M: 'airport', S: 'small airport' };
 
@@ -37,7 +38,11 @@ function matchQuality(name, query) {
   return name.includes(query) ? 3 : -1;
 }
 
-export function createSearch({ input, list, onPick }) {
+/**
+ * @param saved () => trips kept in this browser, [{ token, label }]: listed when the box is empty and focused
+ *              ("My trips"), and found by their flights' numbers
+ */
+export function createSearch({ input, list, onPick, saved = () => [] }) {
   let places = null;
   let results = [];
   let active = -1;
@@ -49,17 +54,37 @@ export function createSearch({ input, list, onPick }) {
     }
   }
 
+  /** My trips, as search results. */
+  function trips(filter = '') {
+    const f = filter.replace(/[\s-]/g, '').toUpperCase();
+    return saved()
+      .filter((t) => !f || t.token.toUpperCase().includes(f))
+      .slice(0, MAX_RESULTS)
+      .map((t) => ({ name: t.label, kind: 'My trip', parent: '', trip: t.token }));
+  }
+
   function search(text) {
     const query = fold(text);
-    if (!query || !places) {
+    if (!query) {
+      return trips();
+    }
+    if (!places) {
       return [];
     }
-    // a flight number ("AA100", "ba 117", "AAL100") comes first, as a flight to look up
-    const number = text.replace(/[\s-]/g, '').toUpperCase();
+    // a flight number ("AA100", "ba 117", "AAL100") comes first, as a flight to look up; with a date after it
+    // ("BA286 12 Mar", "ba286 2027-03-12", "BA286 tomorrow"), that day's flight
+    const dated = /^\s*([A-Za-z0-9]{2,3}\s?-?\d{1,4}[A-Za-z]{0,2})\s+(.+)$/.exec(text);
+    const date = dated ? parseDate(dated[2]) : null;
+    const number = (date ? dated[1] : text).replace(/[\s-]/g, '').toUpperCase();
     // an airline code (2-3 characters, at least one a letter: "AA", "B6", "AAL"), then 1-4 digits and maybe a letter
-    const flight = /^(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}$/.test(number)
-      ? [{ name: `Flight ${number}`, kind: 'look up its route and position', parent: '', flight: number }]
-      : [];
+    const isNumber = /^(?=[A-Z0-9]{0,2}[A-Z])[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}$/.test(number);
+    const flight = !isNumber ? []
+      : date ? [{ name: `Flight ${number} on ${longDate(date)}`, kind: 'its schedule that day', parent: '', trip: `${number}@${date}` }]
+        : [{ name: `Flight ${number}`, kind: 'look up its route and position', parent: '', flight: number },
+          ...trips(number).slice(0, 2)];
+    if (date) {
+      return flight;
+    }
     const scored = [];
     for (const place of places) {
       const quality = place.codes?.includes(query) ? 0 : matchQuality(place.folded, query);
@@ -138,7 +163,14 @@ export function createSearch({ input, list, onPick }) {
     render();
   }
 
-  input.addEventListener('focus', () => load().catch(() => {}));
+  input.addEventListener('focus', () => {
+    load().catch(() => {});
+    if (!input.value.trim()) {
+      results = trips();
+      active = -1;
+      render();
+    }
+  });
   input.addEventListener('input', update);
   input.addEventListener('blur', () => setTimeout(close, 100));
   input.addEventListener('keydown', (event) => {

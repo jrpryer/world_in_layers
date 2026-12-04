@@ -470,6 +470,53 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .flight-time { font-weight: 700; color: var(--ink); font-size: 13px; }
 .flight-delay { color: var(--danger, #c0392b); }
 .flight-missing { margin-top: 12px; font-size: 12px; }
+/* a trip's card (dated flights): legs, the connections between them, and the forms */
+.trip-leg h3 { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.trip-status {
+  padding: 1px 7px; border-radius: 999px; background: var(--control); color: var(--ink-2);
+  font-size: 11px; font-weight: 700; letter-spacing: 0;
+}
+.trip-status.bad { color: var(--error); }
+.trip-airline { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+.trip-gates { color: var(--ink); }
+.trip-typed { font-weight: 400; color: var(--muted); }
+.flight-time.trip-forecast { font-weight: 400; color: var(--muted); }
+/* the month's schedule lookups running low: on the trip card, and as a pop-up once a visit */
+.trip-budget-warning { border-left: 3px solid #d08a1a; color: var(--ink); }
+.toast {
+  position: fixed; z-index: 60; top: 16px; left: 50%; transform: translateX(-50%); max-width: min(440px, calc(100vw - 32px));
+  display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; border-left: 3px solid #d08a1a;
+  background: var(--surface); color: var(--ink); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35); font-size: 13px; line-height: 1.4;
+}
+.toast[hidden] { display: none; }
+.toast p { margin: 0; }
+.toast-close { border: 0; background: none; color: var(--ink-2); font-size: 18px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.trip-live { margin: 10px 0 2px; font-size: 12px; font-weight: 700; color: var(--ink); }
+.trip-leg table { margin-top: 10px; }
+.trip-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0 0; }
+.trip-actions .text-button, .trip-add .text-button, .trip-keep .text-button, .trip-edit .text-button { padding: 3px 10px; font-size: 12px; }
+.trip-edit { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: flex-end; margin-top: 8px; font-size: 12px; }
+.trip-edit[hidden] { display: none; }
+.trip-field { display: flex; flex-direction: column; gap: 2px; color: var(--ink-2); }
+.trip-edit input, .trip-add input {
+  padding: 3px 6px; border-radius: 6px; border: 1px solid var(--hairline);
+  background: var(--surface); color: var(--ink); font: inherit; font-size: 12px;
+}
+.trip-edit input:invalid, .trip-add input:invalid:not(:placeholder-shown) { border-color: var(--error); }
+.trip-add { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 0; font-size: 12px; }
+.trip-add .capital-label { flex-basis: 100%; }
+.trip-connection {
+  display: flex; flex-direction: column; gap: 2px; margin: 12px 0 0; padding: 8px 10px;
+  border-left: 3px solid var(--hairline); border-radius: 4px; background: var(--control); font-size: 12px; color: var(--ink-2);
+}
+.trip-connection strong { color: var(--ink); font-size: 13px; }
+.trip-connection.level-ok, .trip-connection.level-long { border-left-color: var(--accent); }
+.trip-connection.level-tight, .trip-connection.level-change-airports { border-left-color: #d08a1a; }
+.trip-connection.level-very-tight, .trip-connection.level-missed { border-left-color: var(--error); }
+.trip-connection.level-very-tight strong, .trip-connection.level-missed strong { color: var(--error); }
+.trip-walk:empty { display: none; }
+.trip-keep { margin: 14px 0 0; font-size: 12px; }
+.trip-schedule-note { margin-top: 8px; }
 /* the airport card: FAA notices, and the weather report as issued */
 .airport-notices { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
 .airport-notices li + li { margin-top: 4px; }
@@ -500,6 +547,8 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-section td:last-child:not([colspan]) { text-align: right; color: var(--ink-2); padding-left: 12px; }
 .country-section .source { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
 .country-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--control); color: var(--ink-2); font-size: 12px; }
+/* a form's message stays out of sight until there is one */
+.country-note:empty { display: none; }
 /* a picked state's disputed border: dashed on its left, like the border on the globe */
 .dispute-note { margin-top: 8px; border-left: 2px dashed var(--ink-2); border-radius: 0 8px 8px 0; }
 .dispute-note strong { color: var(--ink); }

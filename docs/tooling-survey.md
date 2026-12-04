@@ -912,3 +912,80 @@ with the card kept to 10.
   News impact list" (`CountrySection.more`), which switches the layer on if it's off, opens the Layers panel and
   brings the list, narrowed to the country, into view. A card narrowed to a picked place keeps its "Show all
   news for {country}" instead.
+
+### D37. Dated flights and trips (2026-12-04)
+
+Roadmap item 4. The user asked for it ("Dated flights and trips"), chose to try AeroDataBox's free tier for
+schedules, and wanted gate walks now rather than later. This is the first data that isn't free to everyone:
+D19's free-data-only rule now has one exception, with the user's OK.
+
+- **A flight on a date:** `trip=LX38@2026-12-20` in the link opens that day's flight. The flight card has
+  "Flying on a date?", and the search box understands "LX38 20 Dec", "BA286 tomorrow" or "2027-03-12".
+- **Trips:** up to 8 flights in one link, `trip=BA286@2027-03-12,BA117@2027-03-13~dt0950~dg22`. After a leg,
+  `~` and a two-letter key add what the visitor typed from their booking:
+  - `dt` / `at`: departure and arrival time (`0950`)
+  - `dg` / `ag`: gates
+  - `dm` / `am`: terminals
+  - `fr` / `to`: airports
+  A trip can be saved in the browser ("My trips": localStorage, at most 30, listed when the empty search box
+  is focused); there are no accounts. Each leg's card can type times and gates, remove the flight, or add
+  another; every change rewrites the link and the saved trip. Legs go in date order; flights on one day stay
+  in the order typed, so a missed connection shows as missed rather than being reordered.
+- **Schedules (AeroDataBox, `travel/Schedules`):** `GET /flights/number/{number}/{date}` gives each leg of the
+  number that day: scheduled and expected times, terminals, gates, check-in desks, baggage belts, status,
+  aircraft. It costs 2 units a lookup, and the Basic plan on RapidAPI gives 400 units a month, for personal and
+  non-commercial use, with credit to AeroDataBox (shown on the card). This is a public site, so:
+  - Answers are kept in `flight_schedule`. They are asked again hourly around the day of travel and less often
+    further out, and deleted after 7 days, as the terms allow.
+  - Units are counted per month and per key in `api_usage` (named by a hash, never the key), and lookups stop
+    at `aerodatabox.monthly-units` (380). Failures are refunded. An HTTP 402 from AeroDataBox marks the month
+    as used up.
+  - Calls are at least a second apart, the plan's rate limit.
+  - RapidAPI's replies carry the plan's own count (`X-RateLimit-API-Units-Limit`, `-Remaining`, `-Reset`, in
+    seconds; the first said 396 of 400 left, resetting in 31 days, as the plan's month starts on the day of
+    subscribing). It's kept in `api_quota` (V6) and counts the key's use from anywhere, the development copy
+    included. Lookups left are what remains of `monthly-units` by this count or the site's own, whichever is
+    higher.
+  - **Low-lookups warning (asked for by the user):** at `aerodatabox.warn-lookups-left` (10) or fewer, the
+    trip card says "Only 8 free schedule lookups are left this month on this site…" and a pop-up says it once
+    a visit (again when none are left). Every visitor sees it, since there are no accounts. Each lookup also
+    logs a warning on the server.
+
+  The key goes in `aerodatabox.key` (`AERODATABOX_KEY` on the server). `aerodatabox.via=auto` tells RapidAPI's
+  keys from AeroDataBox's own (UUIDs) and API.Market's. Without a key, or once the month is used up, the card
+  says so and the visitor types the times. Where the schedule and the booking disagree on a gate, the schedule
+  wins and the card says what the booking said.
+
+  AeroDataBox also gives a `predictedTime`, its forecast from how the flight has run before, even weeks ahead.
+  The first real lookup (LX38, 16 days out) forecast an arrival 18 min after the timetable. The card shows it
+  apart and muted ("Usually lands about 16:48 (18 min late)"). It never stands in for the timetable or an
+  airline-revised time, so flight times and connection levels follow the booking. When a forecast late
+  arrival would shorten a connection, the connection's advice says so.
+- **Times typed from a booking:** each airport's IANA time zone (mwgg/Airports, MIT;
+  `data/airport-zones.tsv`, built by `PrepareMapData airportzones`) turns local times into exact moments,
+  summer time included. The arrival day is the one (from the day before to two days after) whose flight time
+  is nearest what the distance suggests. A flight time far from that (under half, or over 1.6 times plus an
+  hour) gets a "check the times" note.
+- **Connections:** the time from landing to the next departure. International connections are tight under
+  90 min and very tight under 60; domestic ones under 45 and 30. Also flagged: missed (the next flight leaves
+  first), long (12 h or more), a change of airports, or unknown (a time missing). Airports set their own
+  minimums, and the card says so.
+- **Gate walks (`travel/GateWalks`):** OpenStreetMap's walkways inside the airport (footway, corridor,
+  steps, pedestrian, path, elevator, jet bridges) and its `aeroway=gate` nodes, from the Overpass API. The
+  query takes the aerodrome's outline, or 5 km around it, and falls back to a second public server when the
+  first is busy. Each airport is fetched once and kept a week; a busy server isn't remembered.
+  - A gate joins the walkways at every point on its floor within 75 m of its nearest point (150 m at most),
+    at a quarter more than the straight distance. A nearest point may be a dead-end stub.
+  - Dijkstra finds the shortest way, at 75 m a minute. Security, passport control and trains aren't counted.
+    Where no walkway joins the gates (Zurich's E gates are across the apron, by train), the card says so
+    rather than guessing.
+  - Tested on Zurich: A01 to A86 is 491 m, B07 to A62 562 m.
+  - The walk is drawn dotted on the map, visible on the globe's close-up.
+- **Live, around the day:** from 30 h before departure to 1 h after landing, each leg shows the plane's live
+  position (adsb.lol), the weather at both ends and FAA delays. The card then refreshes every minute, but not
+  while the visitor is typing into it.
+- **API:**
+  - `GET /api/trips?legs=…` returns legs, connections, whether schedules are on, and why not (400 with the
+    reason for a bad link).
+  - `GET /api/airports/{code}/walk?from=B07&to=A62` returns the walk, or the problem, with `temporary` when
+    asking again later may help.

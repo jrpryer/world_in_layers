@@ -152,7 +152,13 @@ parked.
   - Other aircraft around the selected airport (an ADS-B area query).
   - The flight's track so far.
   - The flight's gate highlighted when known.
-- [ ] **4. Dated flights and trips** (asked for 2026-12-01; for later, as Flighty does it):
+- [x] **4. Dated flights and trips** (done 2026-12-04, decision D37: `trip=LX317@2026-12-20,LX38@2026-12-20`
+  opens a trip card with each leg's airports, local times, flight time, clock change and live details around the
+  day; the times and gates come from AeroDataBox's free plan when the site has a key (cached, 380 units a month)
+  or are typed from the booking. Connections are timed and flagged when tight, missed or between airports;
+  the walk between gates comes from OpenStreetMap's walkways via Overpass and is drawn dotted on the globe's
+  close-up. "My trips" are kept in the browser; the search box takes "LX38 20 Dec"; the flight card has a date
+  picker.) Planned as:
   - **A flight on a given day.** Pick the date a flight number flies, so the card finds that day's flight
     (routes and times can differ by day, and one number can have several legs). Today's adsbdb route is the
     one "usually flown", with no dates.
@@ -168,7 +174,8 @@ parked.
       weather, time zones, live positions on the day, connection times and gate-to-gate walks.
     - **Paid (phase 2):** a schedule source fills them in. AeroAPI's Personal tier, AeroDataBox and
       aviationstack's free 100 requests a month are the candidates; check what each gives for future dates.
-      Free-data-only still stands, so this needs the user's OK first.
+      Free-data-only still stands, so this needs the user's OK first. (OK given 2026-12-04: AeroDataBox's
+      free Basic plan, built with the free way as the fallback.)
 
 ### [x] Detailed airport maps and terrain (done 2026-12-01)
 
