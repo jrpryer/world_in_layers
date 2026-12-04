@@ -106,9 +106,10 @@ class AdminApiTest {
 		send("/admin/api/stories/" + id + "/hidden", "{\"hidden\":true,\"note\":\"duplicate\"}");
 		mvc.perform(get("/api/layers/news-impact").param("measure", "all")).andExpect(jsonPath("$.features").value(empty()));
 		mvc.perform(get("/api/countries/KE")).andExpect(jsonPath("$.sections[?(@.layerId == 'news-impact')].rows[0].label")
-				.value(hasItem(org.hamcrest.Matchers.startsWith("No stories collected"))));
+				.value(hasItem(org.hamcrest.Matchers.startsWith("No Global-impact stories collected"))));
 
-		// the ingesters skip URLs already stored, so the hidden row keeps the story out for good
+		// the ingesters skip URLs already stored, so the hidden row keeps the story out (and once the row is deleted
+		// for its age, the ingestion passes the story over for the same reason)
 		storeKenyanStory("https://t.example/rates", "Kenyan central bank raises interest rates");
 		mvc.perform(get("/api/layers/news-impact").param("measure", "all")).andExpect(jsonPath("$.features").value(empty()));
 		mvc.perform(get("/admin/api/stories").param("status", "hidden"))

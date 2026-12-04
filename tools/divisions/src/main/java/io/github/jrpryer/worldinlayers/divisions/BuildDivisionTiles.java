@@ -95,11 +95,21 @@ public final class BuildDivisionTiles implements Profile {
 		return node.isTextual() && !node.asText().isBlank() ? node.asText() : null;
 	}
 
+	/**
+	 * Overture lists a claim as a country area although it is almost all sea: "Extent of Japanese claim at Liancourt
+	 * Rocks" is a 1,600 km² disc (the 12-nautical-mile waters round rocks of about 0.2 km²). Drawn as land, it showed
+	 * as a round island in the Sea of Japan, so areas named like it are left out. (The close-up map still draws the
+	 * rocks, from OpenStreetMap's coastline.)
+	 */
+	static boolean isSeaClaim(String name) {
+		return name != null && name.startsWith("Extent of ");
+	}
+
 	@Override
 	public void processFeature(SourceFeature source, FeatureCollector features) {
 		String subtype = source.getString("subtype");
 		boolean region = "region".equals(subtype);
-		if ("areas".equals(source.getSource()) && source.canBePolygon()) {
+		if ("areas".equals(source.getSource()) && source.canBePolygon() && !isSeaClaim(source.getString("name"))) {
 			String id = source.getString("division_id");
 			Info about = info.getOrDefault(id, new Info(null, null, null));
 			String app = countries.codeFor(source.getString("country"), () -> {

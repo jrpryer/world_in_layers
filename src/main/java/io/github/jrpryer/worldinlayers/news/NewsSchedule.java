@@ -3,6 +3,7 @@ package io.github.jrpryer.worldinlayers.news;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.List;
 
 import io.github.jrpryer.worldinlayers.news.gdelt.GdeltIngester;
 import io.github.jrpryer.worldinlayers.news.rss.RssIngester;
@@ -17,7 +18,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 /**
  * Runs the news sources on a timer: RSS feeds every 15 minutes, GDELT's 15-minute files as they appear.
  * On its first run GDELT also back-fills the previous {@code news.gdelt.backfill-hours} so the map has
- * data straight away. Turn everything off with {@code news.ingest.enabled=false} (the tests do).
+ * data straight away. Every few hours, stories older than {@code news.keep-days} are deleted, leaving their
+ * counts ({@link StoryRepository#prune}). Turn everything off with {@code news.ingest.enabled=false} (the tests do).
  */
 @Configuration(proxyBeanMethods = false)
 @EnableScheduling
@@ -30,17 +32,34 @@ class NewsSchedule {
 	private final GdeltIngester gdelt;
 	private final NewsIngestion ingestion;
 	private final NewsStatus status;
+	private final StoryRepository stories;
+	private final StoryRetention retention;
 	private final int backfillFiles;
 	private final Deque<String> gdeltQueue = new ArrayDeque<>();
 	private String newestGdeltFile;
 
-	NewsSchedule(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion, NewsStatus status,
-			@Value("${news.gdelt.backfill-hours:24}") int backfillHours) {
+	NewsSchedule(RssIngester rss, GdeltIngester gdelt, NewsIngestion ingestion, NewsStatus status, StoryRepository stories,
+			StoryRetention retention, @Value("${news.gdelt.backfill-hours:24}") int backfillHours) {
 		this.rss = rss;
 		this.gdelt = gdelt;
 		this.ingestion = ingestion;
 		this.status = status;
+		this.stories = stories;
+		this.retention = retention;
 		this.backfillFiles = Math.max(0, backfillHours * 4);
+	}
+
+	/** Deletes stories older than the ones kept, after adding them to the daily counts (decision D35). */
+	@Scheduled(initialDelayString = "${news.prune.initial-delay:PT2M}", fixedDelayString = "${news.prune.interval:PT6H}")
+	void prune() {
+		try {
+			Instant cutoff = retention.cutoff();
+			int deleted = stories.prune(cutoff);
+			log.info("Stories published before {} ({} days kept): {} deleted, their counts kept", cutoff, retention.days(), deleted);
+		}
+		catch (RuntimeException e) {
+			log.warn("Deleting old stories failed: {}", e.getMessage(), e);
+		}
 	}
 
 	@Scheduled(initialDelayString = "${news.rss.initial-delay:PT5S}", fixedDelayString = "${news.rss.interval:PT15M}")
@@ -74,8 +93,10 @@ class NewsSchedule {
 			int perTick = gdeltQueue.size() > 4 ? 12 : 4;
 			for (int i = 0; i < perTick && !gdeltQueue.isEmpty(); i++) {
 				String stamp = gdeltQueue.poll();
-				NewsIngestion.Result result = ingestion.store(gdelt.fetchFile(stamp));
-				log.info("GDELT {}: {} articles, {} new stories ({} files queued)", stamp, result.seen(), result.stored(), gdeltQueue.size());
+				List<IncomingStory> found = gdelt.fetchFile(stamp, stories::unstored);
+				NewsIngestion.Result result = ingestion.store(found);
+				log.info("GDELT {}: {} articles, {} new stories, {} of them with their own headline ({} files queued)", stamp,
+						result.seen(), result.stored(), result.ownHeadlines(), gdeltQueue.size());
 			}
 			status.gdeltCollected(Instant.now());
 		}

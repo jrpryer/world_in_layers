@@ -1,6 +1,8 @@
 package io.github.jrpryer.worldinlayers.news;
 
 import java.time.Instant;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
@@ -32,9 +34,27 @@ class NewsPipelineTest {
 	@Autowired
 	private JdbcClient jdbc;
 
+	@Autowired
+	private StoryRepository stories;
+
+	@Autowired
+	private StoryRetention retention;
+
 	@BeforeEach
 	void emptyStories() {
 		jdbc.sql("DELETE FROM story").update();
+		jdbc.sql("DELETE FROM story_count").update();
+	}
+
+	/** A story stored as it is, past the classifier and the ingestion's age check. */
+	private void stored(String url, String country, String tier, boolean crisis, Instant published) {
+		jdbc.sql("""
+				INSERT INTO story (url, title, source_name, home_country, published_at, tier_auto, is_crisis, origin, title_from_url)
+				VALUES (:url, :title, 'Test News', :country, :published, :tier, :crisis, 'gdelt', false)
+				""")
+				.param("url", url).param("title", "Story " + url).param("country", country)
+				.param("published", published.atOffset(ZoneOffset.UTC)).param("tier", tier).param("crisis", crisis)
+				.update();
 	}
 
 	private static IncomingStory rss(String url, String title, String summary, String feedCountry, Instant published) {
@@ -108,7 +128,7 @@ class NewsPipelineTest {
 	void countryPanelListsTheStoriesWithLinks() {
 		Instant now = Instant.now();
 		ingestion.store(List.of(rss("https://t.example/a", "Kenyan runners win in Berlin", null, null, now.minus(30, ChronoUnit.MINUTES))));
-		assertThat(layer.countrySection("KE", measure("global"))).hasValueSatisfying(section -> {
+		assertThat(layer.countrySection("KE", measure("all"))).hasValueSatisfying(section -> {
 			assertThat(section.title()).isEqualTo("News in the last 72 hours");
 			assertThat(section.rows()).singleElement().satisfies(row -> {
 				assertThat(row.label()).isEqualTo("Kenyan runners win in Berlin");
@@ -117,7 +137,76 @@ class NewsPipelineTest {
 			});
 		});
 		assertThat(layer.countrySection("FR", measure("global"))).hasValueSatisfying(section ->
-				assertThat(section.rows().get(0).label()).startsWith("No stories collected"));
+				assertThat(section.rows()).singleElement().satisfies(row ->
+						assertThat(row.label()).isEqualTo("No Global-impact stories collected in the last 72 hours")));
+	}
+
+	@Test
+	void thePanelFollowsTheShowFilterNewestFirst() {
+		Instant now = Instant.now();
+		for (int i = 1; i <= 12; i++) {
+			// alternately Global and Regional, the newest first; only every third a crisis
+			stored("https://t.example/s" + i, "KE", i % 2 == 1 ? "GLOBAL" : "REGIONAL", i % 3 == 0, now.minus(i, ChronoUnit.HOURS));
+		}
+
+		assertThat(layer.countrySection("KE", measure("all"))).hasValueSatisfying(section -> {
+			assertThat(section.title()).isEqualTo("News in the last 72 hours (newest 10 of 12)");
+			assertThat(section.rows()).hasSize(10).first().satisfies(r -> assertThat(r.url()).isEqualTo("https://t.example/s1"));
+		});
+		assertThat(layer.countrySection("KE", measure("global"))).hasValueSatisfying(section -> {
+			assertThat(section.title()).isEqualTo("Global-impact news in the last 72 hours");
+			assertThat(section.rows()).extracting(r -> r.url()).containsExactly("https://t.example/s1", "https://t.example/s3",
+					"https://t.example/s5", "https://t.example/s7", "https://t.example/s9", "https://t.example/s11");
+		});
+		assertThat(layer.countrySection("KE", measure("crisis"))).hasValueSatisfying(section -> {
+			assertThat(section.title()).isEqualTo("Crisis news in the last 72 hours");
+			assertThat(section.rows()).extracting(r -> r.url()).containsExactly("https://t.example/s3", "https://t.example/s6",
+					"https://t.example/s9", "https://t.example/s12");
+		});
+	}
+
+	@Test
+	void oldStoriesAreDeletedButStillCounted() {
+		Instant cutoff = retention.cutoff();
+		Instant old = cutoff.minus(2, ChronoUnit.DAYS);
+		YearMonth oldMonth = YearMonth.from(old.atZone(ZoneOffset.UTC));
+		stored("https://t.example/old-ke-1", "KE", "GLOBAL", false, old);
+		stored("https://t.example/old-ke-2", "KE", "GLOBAL", true, old.plus(1, ChronoUnit.HOURS));
+		stored("https://t.example/old-fr", "FR", "REGIONAL", false, old);
+		stored("https://t.example/new-ke", "KE", "GLOBAL", false, Instant.now().minus(1, ChronoUnit.HOURS));
+		jdbc.sql("UPDATE story SET hidden = true WHERE url = 'https://t.example/old-fr'").update();
+		LayerQuery month = new LayerQuery(oldMonth, null, Map.of("measure", "global"));
+		var before = layer.features(month).features();
+
+		assertThat(stories.prune(cutoff)).isEqualTo(3);
+
+		// the month's counts are as they were (the hidden story was never counted, and still isn't)
+		assertThat(layer.features(month).features()).isEqualTo(before);
+		assertThat(layer.features(new LayerQuery(oldMonth, null, Map.of("measure", "crisis"))).features())
+				.singleElement().satisfies(f -> assertThat(f.properties()).containsEntry("region", "KE").containsEntry("value", 1));
+		assertThat(jdbc.sql("SELECT url FROM story").query(String.class).list()).containsExactly("https://t.example/new-ke");
+		// pruning again changes nothing
+		assertThat(stories.prune(cutoff)).isZero();
+		assertThat(layer.features(month).features()).isEqualTo(before);
+
+		// the stories' headlines are gone, and the list and panel say so (the old month is never this one: it is
+		// more than 31 days ago)
+		FeatureCollection summary = layer.features(month);
+		assertThat(summary.summary().feed()).isNull();
+		assertThat(summary.summary().title()).isEqualTo("2 Global-impact stories. Headlines are kept for " + retention.days()
+				+ " days, so none are left to list.");
+		assertThat(layer.feed(month, null, 10).orElseThrow().items()).isEmpty();
+		assertThat(layer.countrySection("KE", month)).hasValueSatisfying(section ->
+				assertThat(section.rows()).last().satisfies(r ->
+						assertThat(r.label()).isEqualTo("Headlines are kept for " + retention.days() + " days: older stories are only counted on the map.")));
+
+		// what GDELT asks before fetching headlines: which of a file's articles are new
+		assertThat(stories.unstored(Set.of("https://t.example/new-ke", "https://t.example/old-ke-1"))).containsExactly("https://t.example/old-ke-1");
+		assertThat(stories.unstored(Set.of())).isEmpty();
+
+		// a story that old isn't taken in again
+		assertThat(ingestion.store(List.of(rss("https://t.example/old-ke-1", "Kenyan central bank raises rates", null, null, old))).stored())
+				.isZero();
 	}
 
 	@Test
@@ -129,18 +218,18 @@ class NewsPipelineTest {
 				rss("https://t.example/s", "Kenyan ferry resumes", "Service from Mombasa island restarts.", null, now.minus(3, ChronoUnit.HOURS)),
 				rss("https://t.example/x", "Kenyan Mombasans? No: Kenyan Mombasaville fair", null, null, now.minus(4, ChronoUnit.HOURS))));
 
-		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Mombasa")))).hasValueSatisfying(section -> {
+		assertThat(layer.countrySection("KE", measure("all").withFocus(List.of("Mombasa")))).hasValueSatisfying(section -> {
 			assertThat(section.title()).isEqualTo("News mentioning Mombasa in the last 72 hours");
 			// headline or summary, whole words only
 			assertThat(section.rows()).extracting(r -> r.url()).containsExactly("https://t.example/m", "https://t.example/s");
 		});
-		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Kisumu")))).hasValueSatisfying(section ->
+		assertThat(layer.countrySection("KE", measure("all").withFocus(List.of("Kisumu")))).hasValueSatisfying(section ->
 				assertThat(section.rows()).singleElement().satisfies(r -> assertThat(r.label()).startsWith("No stories mentioning Kisumu")));
 		// characters that mean something in a regular expression are taken literally
-		assertThat(layer.countrySection("KE", measure("global").withFocus(List.of("Mombasa (")))).hasValueSatisfying(section ->
+		assertThat(layer.countrySection("KE", measure("all").withFocus(List.of("Mombasa (")))).hasValueSatisfying(section ->
 				assertThat(section.rows()).singleElement().satisfies(r -> assertThat(r.label()).startsWith("No stories mentioning")));
 		// back to the whole country: every story
-		assertThat(layer.countrySection("KE", measure("global"))).hasValueSatisfying(section ->
+		assertThat(layer.countrySection("KE", measure("all"))).hasValueSatisfying(section ->
 				assertThat(section.rows()).hasSize(4));
 	}
 }

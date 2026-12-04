@@ -335,11 +335,11 @@ The languages layer is only one of many. The foundation is built so **new data l
 - **RSS feeds** are the primary source because they carry real headlines and summaries, which the classifier needs. There are 15 English-language international outlets in `news/rss-feeds.yml`, read every 15 minutes.
 - **GDELT** adds worldwide coverage from its 15-minute event files: about 200 articles per file (~20,000 a day), each geolocated.
   - GDELT's search (DOC) API isn't used, because it rate-limited even our first request.
-  - The event files carry no headlines, so titles are rebuilt from article URLs; addresses without a readable title are skipped.
+  - The event files carry no headlines, so titles were rebuilt from article URLs and addresses without a readable title were skipped. Since 2026-12-04 (D35) the real titles come from GDELT's Knowledge Graph file instead.
   - GDELT country codes are FIPS 10-4; they're converted with Wikidata's FIPS codes (P901).
 - **Locating:** an RSS story's country is the one whose name, demonym or capital its headline/summary mentions most (headline counts double). A GDELT story uses GDELT's own event location.
 - **Crisis track:** a separate term list (`news/crisis-terms.yml`) plus GDELT's violent-event codes. Crisis terms do *not* make a story Global.
-- **Not yet done:** a retention policy (GDELT adds ~20k rows a day; monthly counts should be kept and old rows pruned), and the D1 QA screen (it needs login protection before deployment).
+- **Not yet done:** the D1 QA screen (it needs login protection before deployment). The retention policy was added on 2026-12-04 (D35).
 
 ### D8. Admin is a separate, local-only instance, with no login (2026-11-30)
 
@@ -849,3 +849,46 @@ higher towards the equator (by log2 of the ratio of the latitudes' cosines). The
   those fields, detail falls back to following the zoom number, as before.
 - **Left on the zoom number:** text sizes (changing them lays every label out again, for a difference no one
   sees), paint that reads feature data (changing it re-cuts the source's tiles), and which tiles MapLibre loads.
+
+### D35. Real GDELT headlines, a card that follows Show, and a month of stories (2026-12-04)
+
+The user asked why some headlines read badly ("I prefer accuracy over everything"), why a Global US story in the
+list was missing from the US card, and how to stop news filling the server's disk.
+
+- **Real headlines:** GDELT's events file has no titles, so most stories (92% of the 400 newest Global-impact
+  ones) had headlines rebuilt from their web addresses. Each events file has a Global Knowledge Graph file for the same 15 minutes
+  (`{stamp}.gkg.csv.zip`, ~2 MB against 36 KB) whose last column holds the page's own `<PAGE_TITLE>` and, for
+  about 70%, `<PAGE_PRECISEPUBTIMESTAMP>`. In a sample, 121 of the events file's 122 articles were in it.
+  `GkgPages` reads it:
+  - Titles are tidied: HTML codes decoded (`&#x2014;` was in 7%), and the site's name taken off the start or
+    end when it matches the address ("| The Maitland Mercury" on maitlandmercury.com.au, "Harden Murrumburrah
+    Express" on hardenexpress.com.au). A dash that is part of the headline stays.
+  - Not headlines, so left out: a title that is only the site's name ("Deadline"), and a title a site gives
+    two or more different articles in the file (a generic page title, e.g. China Daily's "Connecting China
+    Connecting the World"). The same headline on two papers' sites is kept.
+  - An article's own time replaces GDELT's (typically 2-3 hours later) when it's no later than GDELT's and at
+    most 72 hours earlier; some pages carry dates years old.
+  - Without a usable title (about 1 article in 100), or without the GKG file, the headline is rebuilt from the
+    address as before, and `title_from_url` says so. Addresses with no words in them, skipped before, are now
+    kept when the GKG names them: ~250-340 articles a file instead of ~120.
+  - Cost: the GKG file is only fetched for files with articles not yet stored, so the back-fill after a restart,
+    which goes over a day already collected, mostly skips it (it would be ~200 MB). The first run after this
+    change does fetch them, for the articles skipped before. Normal running adds ~2 MB every 15 minutes
+    (~190 MB a day).
+- **The card follows Show:** the card's News listed RSS headlines first (because GDELT's read badly), ignored the
+  Show filter and showed 10, so a Global US story in the list could be missing from the US card. It now shows
+  the 10 newest stories with the layer's Show filter, like the list, titled for the filter ("Global-impact news
+  in the last 72 hours (newest 10 of 93)").
+- **A month of stories:** stories published more than `news.keep-days` (31) days ago are deleted every 6 hours
+  (first run 2 minutes after start; the cut-off is a UTC midnight, so a day is never half kept). In the same
+  statement they're added to `story_count` (V4): per day, country, tier and crisis flag, what the layer counts.
+  So the timeline's past months keep their counts while the database stays about a month deep: over 20,000
+  GDELT stories a day at ~760 bytes each with indexes (measured locally), so about 0.6 GB.
+  - Counts for a deleted day freeze its QA overrides as they were; hidden stories were never counted and still
+    aren't. A story older than the cut-off isn't taken in again (a hidden one would otherwise come back, its
+    stored copy gone).
+  - Where a window reaches back past the cut-off, the layer's list counts what it still has ("812 of the
+    1,234 Global-impact stories, newest first: headlines are kept for 31 days"), or, with none left, has no list
+    and says so; the card ends with "Headlines are kept for 31 days: older stories are only counted on the map."
+  - Deleted rows' space is reused by PostgreSQL for new stories; the files don't shrink without a
+    `VACUUM FULL`, but they stop growing once a month is stored.

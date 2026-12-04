@@ -216,6 +216,16 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **Real GDELT headlines; the card follows Show; a month of stories** (survey D35, 2026-12-04, the user's
+  requests): GDELT stories use the page's own title (and publication time) from GDELT's Knowledge Graph file,
+  not one rebuilt from the address. The card's News lists the 10 newest stories with the layer's Show filter.
+  Stories are kept for 31 days (`news.keep-days`); older ones are deleted, their daily counts kept, so past
+  months still shade the map.
+
+- [x] **No disc at Liancourt Rocks** (2026-12-04, the user's report): the globe drew a round "island" in the Sea
+  of Japan, Overture's "Extent of Japanese claim at Liancourt Rocks" (1,600 km² of claimed sea). The tile
+  builder leaves out areas named "Extent of … claim"; the server needs the rebuilt `divisions.pmtiles`.
+
 - [x] **News impact on by default** (2026-12-03, the user's call): a visit without `layers=` in its link opens
   with News impact on; a link's own `layers=` (an empty one too) still decides.
 

@@ -1,8 +1,10 @@
 package io.github.jrpryer.worldinlayers.news;
 
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,7 +15,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Reads and writes the {@code story} table (db/migration/V1, V2). */
+/** Reads and writes the {@code story} table (db/migration/V1 to V3) and its daily counts, {@code story_count} (V4). */
 @Repository
 public class StoryRepository {
 
@@ -87,52 +89,132 @@ public class StoryRepository {
 				.update() == 1;
 	}
 
-	/** Number of matching stories per home country, published in [from, to). */
+	/** Those of {@code urls} that aren't stored yet. */
+	public Set<String> unstored(Set<String> urls) {
+		if (urls.isEmpty()) {
+			return Set.of();
+		}
+		Set<String> unstored = new HashSet<>(urls);
+		jdbc.sql("SELECT url FROM story WHERE url = ANY(:urls)")
+				.param("urls", urls.toArray(String[]::new))
+				.query(String.class)
+				.list()
+				.forEach(unstored::remove);
+		return unstored;
+	}
+
+	/**
+	 * Number of matching stories per home country, published in [from, to): the stories still stored, plus the daily
+	 * counts of those already deleted ({@link #prune}) for the days that start in [from, to).
+	 */
 	public Map<String, Integer> countsByCountry(Instant from, Instant to, Measure measure) {
 		Map<String, Integer> counts = new LinkedHashMap<>();
-		jdbc.sql("SELECT home_country, count(*) AS n FROM story WHERE home_country IS NOT NULL AND NOT hidden"
-						+ " AND published_at >= :from AND published_at < :to AND " + measure.condition
-						+ " GROUP BY home_country ORDER BY n DESC")
+		jdbc.sql("""
+				SELECT home_country, sum(n) AS n FROM (
+				  SELECT home_country, count(*) AS n FROM story
+				  WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %1$s
+				  GROUP BY home_country
+				  UNION ALL
+				  SELECT home_country, sum(n) AS n FROM story_count
+				  WHERE day >= :fromDay AND day < :toDay AND %1$s
+				  GROUP BY home_country
+				) c
+				GROUP BY home_country ORDER BY n DESC
+				""".formatted(measure.condition))
 				.param("from", utc(from))
 				.param("to", utc(to))
+				.param("fromDay", firstDayFrom(from))
+				.param("toDay", firstDayFrom(to))
 				.query((rs, i) -> counts.put(rs.getString("home_country").strip(), rs.getInt("n")))
 				.list();
 		return counts;
 	}
 
 	/**
-	 * The newest stories about one country, published in [from, to). Outlet headlines (RSS) come before
-	 * titles rebuilt from web addresses (GDELT), because they read better.
+	 * How many matching stories published in [from, to) are still stored, with their headlines: what
+	 * {@link #newest} lists. Stories without a country, or in one of {@code skip}, are left out.
 	 */
-	public List<StoryRow> recentForCountry(String iso, Instant from, Instant to, int limit) {
-		return recentForCountry(iso, from, to, limit, List.of());
+	public int storedCount(Instant from, Instant to, Measure measure, Set<String> skip) {
+		String skipped = skip.isEmpty() ? "" : "AND home_country NOT IN (:skip)";
+		var sql = jdbc.sql("""
+				SELECT count(*) FROM story
+				WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %s %s
+				""".formatted(measure.condition, skipped));
+		if (!skip.isEmpty()) {
+			sql = sql.param("skip", skip);
+		}
+		return sql.param("from", utc(from)).param("to", utc(to)).query(Integer.class).single();
+	}
+
+	/** One country's newest stories, and how many match in all. */
+	public record CountryStories(List<StoryRow> stories, int total) {
 	}
 
 	/**
-	 * The country's recent stories that mention a place inside it (any of {@code names}, as whole words, in
-	 * the headline or summary, ignoring case). With no names, all of the country's recent stories.
+	 * One country's matching stories published in [from, to), newest first, like the layer's list. With
+	 * {@code names}, only those that mention a place inside the country (any of the names, as whole words, in the
+	 * headline or summary, ignoring case).
 	 */
-	public List<StoryRow> recentForCountry(String iso, Instant from, Instant to, int limit, List<String> names) {
+	public CountryStories recentForCountry(String iso, Instant from, Instant to, Measure measure, int limit, List<String> names) {
 		String mentions = names.isEmpty() ? "" : "AND (title ~* :pattern OR coalesce(summary, '') ~* :pattern)";
 		var sql = jdbc.sql("""
-				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin FROM story
-				WHERE home_country = :iso AND NOT hidden AND published_at >= :from AND published_at < :to
+				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin,
+				       count(*) OVER () AS total
+				FROM story
+				WHERE home_country = :iso AND NOT hidden AND published_at >= :from AND published_at < :to AND %s
 				%s
-				ORDER BY title_from_url, published_at DESC
+				ORDER BY published_at DESC, id DESC
 				LIMIT :limit
-				""".formatted(mentions));
+				""".formatted(measure.condition, mentions));
 		if (!names.isEmpty()) {
 			sql = sql.param("pattern", wholeWords(names));
 		}
-		return sql
+		int[] total = { 0 };
+		List<StoryRow> rows = sql
 				.param("iso", iso)
 				.param("from", utc(from))
 				.param("to", utc(to))
 				.param("limit", limit)
-				.query((rs, i) -> new StoryRow(rs.getLong("id"), rs.getString("title"), rs.getString("url"),
-						rs.getString("source_name"), rs.getObject("published_at", OffsetDateTime.class).toInstant(),
-						rs.getString("tier"), rs.getBoolean("is_crisis"), rs.getBoolean("title_from_url"), rs.getString("origin")))
+				.query((rs, i) -> {
+					total[0] = rs.getInt("total");
+					return new StoryRow(rs.getLong("id"), rs.getString("title"), rs.getString("url"),
+							rs.getString("source_name"), rs.getObject("published_at", OffsetDateTime.class).toInstant(),
+							rs.getString("tier"), rs.getBoolean("is_crisis"), rs.getBoolean("title_from_url"), rs.getString("origin"));
+				})
 				.list();
+		return new CountryStories(rows, total[0]);
+	}
+
+	/**
+	 * Deletes the stories published before {@code cutoff}, adding them to the daily counts first, in one statement,
+	 * so the map's counts for those days stay as they were (decision D35). Hidden stories and stories without a
+	 * country go without being counted, as they never were.
+	 *
+	 * @return how many stories were deleted
+	 */
+	public int prune(Instant cutoff) {
+		return jdbc.sql("""
+				WITH gone AS (
+				  DELETE FROM story WHERE published_at < :cutoff
+				  RETURNING published_at, home_country, tier, is_crisis, hidden
+				), counted AS (
+				  INSERT INTO story_count (day, home_country, tier, is_crisis, n)
+				  SELECT CAST(published_at AT TIME ZONE 'UTC' AS date), home_country, tier, is_crisis, count(*)
+				  FROM gone WHERE home_country IS NOT NULL AND NOT hidden
+				  GROUP BY 1, 2, 3, 4
+				  ON CONFLICT (day, home_country, tier, is_crisis) DO UPDATE SET n = story_count.n + EXCLUDED.n
+				)
+				SELECT count(*) FROM gone
+				""")
+				.param("cutoff", utc(cutoff))
+				.query(Integer.class)
+				.single();
+	}
+
+	/** The first UTC day that starts at or after {@code instant}. */
+	private static LocalDate firstDayFrom(Instant instant) {
+		LocalDate day = LocalDate.ofInstant(instant, ZoneOffset.UTC);
+		return day.atStartOfDay(ZoneOffset.UTC).toInstant().equals(instant) ? day : day.plusDays(1);
 	}
 
 	/**

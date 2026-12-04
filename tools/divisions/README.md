@@ -49,6 +49,8 @@ Americas).
 
 `code` is what the app selects by, so a country or region picked on one map is the same one on the other.
 Overture lists a few places on their own that the app keeps inside a country (French Guiana in France, Svalbard in
-Norway...: `AppCountries.PART_OF`); disputed areas go to whichever country the app's own map has there.
+Norway...: `AppCountries.PART_OF`); disputed areas go to whichever country the app's own map has there. Areas
+Overture names "Extent of … claim" are left out: they're claimed waters, not land (the one at Liancourt Rocks
+was a 1,600 km² disc that showed as a round island in the Sea of Japan).
 
 Tiles are built down to zoom 11 (borders within ~5 m) and enlarged beyond that. Zoom 12 is about twice the size.

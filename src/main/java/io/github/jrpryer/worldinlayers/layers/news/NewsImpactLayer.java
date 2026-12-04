@@ -31,6 +31,8 @@ import io.github.jrpryer.worldinlayers.layers.LayerQuery;
 import io.github.jrpryer.worldinlayers.layers.Row;
 import io.github.jrpryer.worldinlayers.layers.TimeSupport;
 import io.github.jrpryer.worldinlayers.news.StoryRepository;
+import io.github.jrpryer.worldinlayers.news.StoryRetention;
+import io.github.jrpryer.worldinlayers.news.StoryRepository.CountryStories;
 import io.github.jrpryer.worldinlayers.news.StoryRepository.CountryStory;
 import io.github.jrpryer.worldinlayers.news.StoryRepository.Measure;
 import io.github.jrpryer.worldinlayers.news.StoryRepository.Position;
@@ -42,7 +44,8 @@ import org.springframework.stereotype.Component;
  * How much high-impact news each country has had: the last 72 hours by default, or any of the last
  * 12 months on the timeline. Counts use each story's effective tier, so manual QA overrides count.
  * The layer panel names the country with the most and lists every story counted, newest first ({@link #feed});
- * the country panel lists one country's stories. Both link to the articles.
+ * the country panel lists one country's, with the same Show filter. Both link to the articles. Headlines are kept
+ * for a month ({@link StoryRetention}); older stories stay in the counts, and the list and panel say theirs are gone.
  */
 @Component
 public class NewsImpactLayer implements DataLayer {
@@ -53,8 +56,9 @@ public class NewsImpactLayer implements DataLayer {
 
 	private static final LayerDescriptor DESCRIPTOR = new LayerDescriptor("news-impact", "News impact",
 			"How many news stories each country has had: Global-impact stories (decision D1), crises & disasters, "
-					+ "or all stories. The last 72 hours by default; past months on the timeline. Click a country, or a story in "
-					+ "the list, for that country's headlines.",
+					+ "or all stories. The last 72 hours by default; past months on the timeline (their counts stay, but "
+					+ "headlines are only kept for about a month). Click a country, or a story in the list, for that country's "
+					+ "headlines.",
 			"News", LayerKind.REGION_SHADING, TimeSupport.RECENT_MONTHS, SOURCE,
 			List.of(new LayerOption("measure", "Show", "global", List.of(
 					new LayerOption.Choice("global", "Global-impact stories"),
@@ -62,16 +66,18 @@ public class NewsImpactLayer implements DataLayer {
 					new LayerOption.Choice("all", "All stories")))));
 
 	private final StoryRepository stories;
+	private final StoryRetention retention;
 	private final Map<String, String> countryNames = new LinkedHashMap<>();
 	private final Clock clock;
 
 	@Autowired
-	public NewsImpactLayer(StoryRepository stories, ReferenceLists lists) {
-		this(stories, lists, Clock.systemUTC());
+	public NewsImpactLayer(StoryRepository stories, StoryRetention retention, ReferenceLists lists) {
+		this(stories, retention, lists, Clock.systemUTC());
 	}
 
-	NewsImpactLayer(StoryRepository stories, ReferenceLists lists, Clock clock) {
+	NewsImpactLayer(StoryRepository stories, StoryRetention retention, ReferenceLists lists, Clock clock) {
 		this.stories = stories;
+		this.retention = retention;
 		this.clock = clock;
 		for (Country c : lists.countries()) {
 			countryNames.put(c.iso(), c.name());
@@ -128,7 +134,16 @@ public class NewsImpactLayer implements DataLayer {
 					"label", n + " " + noun(measure, n) + " " + window.description())));
 		}
 		String title = capitalized(noun(measure, 2)) + " " + window.description();
-		// one line for the country with the most, then (under the Show drop-down) every story, newest first
+		// counts are heavily skewed (a few countries dominate), so the colour scale is logarithmic
+		return FeatureCollection.of(features, Legend.log(title, "", 0, max), summary(query, window, measure, counts));
+	}
+
+	/**
+	 * One line for the country with the most, then (under the Show drop-down) every story, newest first. Where some
+	 * of the window's stories are older than the headlines kept, the list says how many it has; where none are left,
+	 * there is no list, and a line says why.
+	 */
+	private Summary summary(LayerQuery query, Window window, Measure measure, Map<String, Integer> counts) {
 		int total = 0;
 		Map.Entry<String, Integer> most = null;
 		for (Map.Entry<String, Integer> e : counts.entrySet()) {
@@ -137,28 +152,67 @@ public class NewsImpactLayer implements DataLayer {
 				most = most == null ? e : most;
 			}
 		}
-		Summary summary = most == null
-				? new Summary("No stories collected " + window.description() + " yet", List.of())
-				: new Summary(null, List.of(),
-						new Row("Most coverage " + window.description() + ":",
-								countryNames.getOrDefault(most.getKey(), most.getKey()) + " (" + thousands(most.getValue()) + ")", null, most.getKey()),
-						thousands(total) + " " + noun(measure, total) + ", newest first");
-		// counts are heavily skewed (a few countries dominate), so the colour scale is logarithmic
-		return FeatureCollection.of(features, Legend.log(title, "", 0, max), summary);
+		if (most == null) {
+			return new Summary("No stories collected " + window.description() + " yet", List.of());
+		}
+		Row lead = new Row("Most coverage " + window.description() + ":",
+				countryNames.getOrDefault(most.getKey(), most.getKey()) + " (" + thousands(most.getValue()) + ")", null, most.getKey());
+		String all = thousands(total) + " " + noun(measure, total);
+		if (!window.from().isBefore(retention.cutoff())) {
+			return new Summary(null, List.of(), lead, all + ", newest first");
+		}
+		int listed = stories.storedCount(window.from(), window.to(), measure, query.hidden());
+		if (listed == 0) {
+			return new Summary(all + ". " + headlinesKept() + ", so none are left to list.", List.of(), lead, null);
+		}
+		return new Summary(null, List.of(), lead, listed == total
+				? all + ", newest first"
+				: thousands(listed) + " of the " + all + ", newest first: " + headlinesKept().toLowerCase(Locale.ROOT));
 	}
 
+	private String headlinesKept() {
+		return "Headlines are kept for " + retention.days() + " days";
+	}
+
+	/**
+	 * The country's newest stories with the layer's Show filter, like the layer's list. The title says which, and how
+	 * many there are when more match than are shown. Where the window reaches back past the headlines kept, a last
+	 * line says so (the map's count for those days is still there).
+	 */
 	@Override
 	public Optional<CountrySection> countrySection(String iso, LayerQuery query) {
 		Window window = window(query);
+		Measure measure = measure(query);
 		// with a state, region or city picked, only the stories that mention it
 		List<String> focus = query.focus();
-		List<StoryRow> rows = stories.recentForCountry(iso, window.from(), window.to(), PANEL_STORIES, focus);
+		CountryStories found = stories.recentForCountry(iso, window.from(), window.to(), measure, PANEL_STORIES, focus);
 		Instant now = clock.instant();
 		String about = focus.isEmpty() ? "" : " mentioning " + focus.getFirst();
-		List<Row> lines = rows.isEmpty()
-				? List.of(new Row((focus.isEmpty() ? "No stories collected " : "No stories" + about + " ") + window.description(), ""))
-				: rows.stream().map(s -> new Row(s.title(), describe(s, now, query.isPresent()), s.url())).toList();
-		return Optional.of(new CountrySection(DESCRIPTOR.id(), "News" + about + " " + window.description(), lines, SOURCE));
+		boolean partlyGone = window.from().isBefore(retention.cutoff());
+		List<Row> lines = new ArrayList<>();
+		for (StoryRow s : found.stories()) {
+			lines.add(new Row(s.title(), describe(s, now, query.isPresent()), s.url()));
+		}
+		if (lines.isEmpty()) {
+			lines.add(new Row(!window.to().isAfter(retention.cutoff())
+					? "No headlines are kept from " + window.description().replaceFirst("^in ", "")
+					: "No " + noun(measure, 2) + (focus.isEmpty() ? " collected" : about) + " " + window.description(), ""));
+		}
+		if (partlyGone) {
+			lines.add(new Row(headlinesKept() + ": older stories are only counted on the map.", ""));
+		}
+		String title = newsTitle(measure) + about + " " + window.description()
+				+ (found.total() > found.stories().size() ? " (newest " + found.stories().size() + " of " + thousands(found.total()) + ")" : "");
+		return Optional.of(new CountrySection(DESCRIPTOR.id(), title, lines, SOURCE));
+	}
+
+	/** "Global-impact news", "Crisis news" or "News": the card's heading for each Show choice. */
+	static String newsTitle(Measure measure) {
+		return switch (measure) {
+			case GLOBAL -> "Global-impact news";
+			case CRISIS -> "Crisis news";
+			case ALL -> "News";
+		};
 	}
 
 	/**
