@@ -216,6 +216,10 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **The globe's detail follows the camera's height** (survey D34, 2026-12-03, the user's report): dragging
+  the globe towards the equator no longer brings in roads, names and the close-up map without zooming. MapLibre
+  raises its zoom number there at the same height; the style's zooms now move with the latitude to match.
+
 - [x] **News impact's story list; a card that folds on phones** (survey D33, 2026-12-03, the user's requests): the
   layer names the country with the most coverage in one line, then lists every story the Show filter counts,
   newest first, loading more as it scrolls; a line selects its country and opens the card at its news. Each

@@ -55,6 +55,45 @@ const OSM_FADE = fade(0, 1);
 /** Selection outlines and fills (Natural Earth shapes): full at world scale, a faint hint once OSM is in. */
 const HINT = (strength) => ['interpolate', ['linear'], ['zoom'], BASE_ZOOM, strength, BASE_ZOOM + 2, strength * 0.3];
 
+/**
+ * Detail by the camera's distance, not by MapLibre's zoom number. On a globe MapLibre keeps the zoom number in
+ * step with a flat web map at the centre's latitude, so at one and the same height above the ground the number
+ * is higher the nearer the centre is to the equator: a drag from 52°N to 35°N took it from 5.40 to 5.82 with the
+ * globe's scale on screen unchanged (97.5 px a degree before and after), and roads, city names and the close-up
+ * map came in without any zooming (the user's report, 2026-12-03). So every zoom in this style (a layer's min
+ * and max zoom, the zoom stops of its paint) is the zoom at 45°N/S, where the close-up map was tuned, and moves
+ * with the centre by MapLibre's own correction, log2(cos lat / cos 45°): +0.5 at the equator, -0.5 at 60°,
+ * held at -1 (~69°) towards the poles, where the number runs away. Text sizes keep MapLibre's zoom: changing
+ * them would lay every label out again, for a size difference no one would see.
+ */
+const ZOOM_SHIFT_MIN = -1;
+const ZOOM_SHIFT_MAX = 0.5;
+const ZOOM_SHIFT_STEP = 0.05; // finer than anyone can see, and only a few restylings across a continent
+
+function zoomShiftAt(lat) {
+  const shift = Math.log2(Math.cos((lat * Math.PI) / 180) / Math.SQRT1_2);
+  const held = Number.isFinite(shift) ? Math.min(ZOOM_SHIFT_MAX, Math.max(ZOOM_SHIFT_MIN, shift)) : ZOOM_SHIFT_MIN;
+  return Math.round(held / ZOOM_SHIFT_STEP) * ZOOM_SHIFT_STEP;
+}
+
+const isZoomInput = (e) => Array.isArray(e) && e.length === 1 && e[0] === 'zoom';
+/** Reads something from the features: changing such a paint makes MapLibre cut its source's tiles again. */
+const READS_FEATURES = /"(get|has|feature-state|properties|geometry-type|id)"/;
+
+/** A paint value whose zoom stops can move: a top-level interpolate or step on the zoom that reads nothing from features. */
+function movableStops(value) {
+  if (!Array.isArray(value) || typeof value[0] !== 'string') {
+    return false;
+  }
+  const onZoom = (value[0].startsWith('interpolate') && isZoomInput(value[2])) || (value[0] === 'step' && isZoomInput(value[1]));
+  return onZoom && !READS_FEATURES.test(JSON.stringify(value));
+}
+
+/** The same interpolate or step with its zoom stops moved by `by` (both keep their stops from index 3: zoom, value, ...). */
+function moveStops(value, by) {
+  return value.map((x, i) => (i >= 3 && (i - 3) % 2 === 0 ? x + by : x));
+}
+
 function oceanColor(t) {
   return fade(t.ocean, t.land); // the sea itself is drawn by OSM's water from then on
 }
@@ -298,6 +337,106 @@ export function createGlobe({
   let ready = null; // resolves once the map and its base layers exist
   let loaded = false;
   let frame = 0;
+
+  // ---- detail by distance (see zoomShiftAt): every layer's zooms as written, moved with the centre's latitude
+  /** id -> { minzoom, maxzoom, paint: Map(property -> value as written) }, for layers with anything to move */
+  const writtenZooms = new Map();
+  let zoomShift = zoomShiftAt(15); // the globe opens centred on 15°N
+  /** MapLibre's zoom number taken back to 45°: what the style's zooms (BASE_ZOOM, DETAIL_ZOOM...) are written in. */
+  const distanceZoom = () => map.getZoom() - zoomShift;
+
+  /**
+   * A layer as written, ready for MapLibre: its zoom stops moved to the current latitude, and its min/max zoom
+   * opened to the widest any latitude needs, so its tiles are cut once with everything it may show
+   * (narrowZoomRange then sets the range that applies now).
+   */
+  function atLatitude(layer) {
+    const written = { minzoom: layer.minzoom, maxzoom: layer.maxzoom, paint: new Map() };
+    const out = { ...layer };
+    if (layer.paint) {
+      out.paint = { ...layer.paint };
+      for (const [property, value] of Object.entries(layer.paint)) {
+        if (movableStops(value)) {
+          written.paint.set(property, value);
+          out.paint[property] = moveStops(value, zoomShift);
+        }
+      }
+    }
+    if (written.minzoom === undefined && written.maxzoom === undefined && !written.paint.size) {
+      writtenZooms.delete(layer.id);
+      return layer;
+    }
+    writtenZooms.set(layer.id, written);
+    if (written.minzoom !== undefined) {
+      out.minzoom = Math.max(0, written.minzoom + ZOOM_SHIFT_MIN);
+    }
+    if (written.maxzoom !== undefined) {
+      out.maxzoom = written.maxzoom + ZOOM_SHIFT_MAX;
+    }
+    return out;
+  }
+
+  /**
+   * Sets a layer's min/max zoom for the current latitude on MapLibre's own layer object, which is what drawing
+   * and label placement read. setLayerZoomRange would do the same but also make every tile of the layer's source
+   * be cut again (all of OpenStreetMap's, for a road layer) each time the centre moved a few degrees.
+   */
+  function narrowZoomRange(id) {
+    const written = writtenZooms.get(id);
+    const layer = written && map.getLayer(id);
+    if (!layer) {
+      return;
+    }
+    if (written.minzoom !== undefined) {
+      layer.minzoom = written.minzoom + zoomShift;
+    }
+    if (written.maxzoom !== undefined) {
+      layer.maxzoom = written.maxzoom + zoomShift;
+    }
+  }
+
+  /** map.addLayer, with the layer's zooms at the current latitude. */
+  function addLayer(layer, before) {
+    map.addLayer(atLatitude(layer), before);
+    narrowZoomRange(layer.id);
+  }
+
+  /** map.setPaintProperty, with zoom stops at the current latitude. */
+  function setPaint(id, property, value) {
+    let written = writtenZooms.get(id);
+    if (movableStops(value)) {
+      if (!written) {
+        written = { minzoom: undefined, maxzoom: undefined, paint: new Map() };
+        writtenZooms.set(id, written);
+      }
+      written.paint.set(property, value);
+      map.setPaintProperty(id, property, moveStops(value, zoomShift));
+    }
+    else {
+      written?.paint.delete(property);
+      map.setPaintProperty(id, property, value);
+    }
+  }
+
+  /** Moves every zoom in the style to the centre's latitude, when it has moved far enough to matter. */
+  function followLatitude(force = false) {
+    const shift = zoomShiftAt(map.getCenter().lat);
+    if (shift === zoomShift && !force) {
+      return;
+    }
+    zoomShift = shift;
+    for (const [id, written] of writtenZooms) {
+      if (!map.getLayer(id)) {
+        writtenZooms.delete(id); // removed (a data layer switched off): added afresh if it comes back
+        continue;
+      }
+      narrowZoomRange(id);
+      for (const [property, value] of written.paint) {
+        map.setPaintProperty(id, property, moveStops(value, shift));
+      }
+    }
+    map.triggerRepaint();
+  }
   let visible = false;
 
   let hoveredCountry = null;
@@ -332,7 +471,7 @@ export function createGlobe({
         const t = getTheme();
         map = new maplibregl.Map({
           container,
-          style: baseStyle(t),
+          style: atLatitudes(baseStyle(t)),
           center: [0, 15],
           zoom: 1.5,
           minZoom: 0,
@@ -350,6 +489,7 @@ export function createGlobe({
         wireEvents();
         map.on('load', () => {
           loaded = true;
+          followLatitude(true); // narrows the layers' zoom ranges, which the style opened wide
           resolve(map);
           render();
         });
@@ -362,6 +502,11 @@ export function createGlobe({
       }));
     }
     return ready;
+  }
+
+  /** The style with every layer's zooms at the current latitude (atLatitude). */
+  function atLatitudes(style) {
+    return { ...style, layers: style.layers.map(atLatitude) };
   }
 
   function baseStyle(t) {
@@ -464,8 +609,8 @@ export function createGlobe({
     }
     const before = 'subdivisions-anchor';
     // an invisible fill so states can be hovered and clicked anywhere inside, not just on their outline
-    map.addLayer({ id: 'subdivision-fill', type: 'fill', ...REGIONS(), paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
-    map.addLayer({
+    addLayer({ id: 'subdivision-fill', type: 'fill', ...REGIONS(), paint: { 'fill-color': 'rgba(0, 0, 0, 0)' } }, before);
+    addLayer({
       id: 'subdivision-line', type: 'line', ...(tiled ? { source: 'divisions', 'source-layer': 'region_lines' } : REGIONS()),
       paint: {
         'line-color': tiled ? borderColor(t, REGION_INK) : t.border, 'line-width': tiled ? REGION_BORDER_WIDTH : 0.6,
@@ -473,9 +618,9 @@ export function createGlobe({
       },
     }, before);
     // a chosen state or region (several pieces for a group like Scotland): one translucent area
-    map.addLayer({ id: 'place-fill', type: 'fill', ...REGIONS(), filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28), 'fill-opacity': hint(1) } }, before);
-    map.addLayer({ id: 'place-line', type: 'line', ...REGIONS(), filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6, 'line-opacity': hint(1) } }, before);
-    map.addLayer({
+    addLayer({ id: 'place-fill', type: 'fill', ...REGIONS(), filter: NOTHING, paint: { 'fill-color': withAlpha(t.select, 0.28), 'fill-opacity': hint(1) } }, before);
+    addLayer({ id: 'place-line', type: 'line', ...REGIONS(), filter: NOTHING, paint: { 'line-color': withAlpha(t.select, 0.5), 'line-width': 0.6, 'line-opacity': hint(1) } }, before);
+    addLayer({
       id: 'subdivision-hover', type: 'line', ...REGIONS(),
       paint: { 'line-color': t.select, 'line-width': 1.5, 'line-opacity': hoverHint() },
     }, 'country-selected-halo');
@@ -498,11 +643,11 @@ export function createGlobe({
     timezonesAdded = true;
     const t = getTheme();
     map.addSource('timezones', { type: 'geojson', data: absolute('/data/timezones.json'), tolerance: 0.3 });
-    map.addLayer({
+    addLayer({
       id: 'zone-fill', type: 'fill', source: 'timezones',
       paint: { 'fill-color': t.select, 'fill-opacity': ['case', ['!=', ['%', ['floor', ['get', 'zone']], 2], 0], 0.07, 0] },
     }, 'timezones-anchor');
-    map.addLayer({
+    addLayer({
       id: 'zone-line', type: 'line', source: 'timezones',
       paint: { 'line-color': withAlpha(t.select, 0.35), 'line-width': 0.8, 'line-dasharray': [4, 4] },
     }, 'timezones-anchor');
@@ -735,8 +880,8 @@ export function createGlobe({
       }
     }
     const pairs = [...colors].flat();
-    map.setPaintProperty('country-fill', 'fill-color', pairs.length ? ['match', ISO(), ...pairs, t.land] : t.land);
-    map.setPaintProperty('country-fill', 'fill-opacity', pairs.length ? WORLD_FADE_SHADED : fadeOut(WORLD_FADE));
+    setPaint('country-fill', 'fill-color', pairs.length ? ['match', ISO(), ...pairs, t.land] : t.land);
+    setPaint('country-fill', 'fill-opacity', pairs.length ? WORLD_FADE_SHADED : fadeOut(WORLD_FADE));
   }
 
   function syncPadding(animate) {
@@ -840,7 +985,7 @@ export function createGlobe({
 
   /** Paints a data layer in its colours (the theme's, or the layer's own the visitor picked). */
   function recolorDataLayer(id, entry, t) {
-    const paint = (layerId, property, value) => map.getLayer(layerId) && map.setPaintProperty(layerId, property, value);
+    const paint = (layerId, property, value) => map.getLayer(layerId) && setPaint(layerId, property, value);
     const source = `data:${id}`;
     if (entry.kind === 'AREAS') {
       paint(`${source}:fill`, 'fill-color', t.areas);
@@ -863,21 +1008,21 @@ export function createGlobe({
     const before = `anchor-${kind}`;
     const ids = [];
     if (kind === 'AREAS') {
-      map.addLayer({
+      addLayer({
         id: `${source}:fill`, type: 'fill', source, layout: { 'fill-sort-key': ['get', '_sort'] },
         paint: { 'fill-color': t.areas, 'fill-opacity': ['get', '_a'] },
       }, before);
-      map.addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.areas, 0.9), 'line-width': 1.25 } }, before);
+      addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.areas, 0.9), 'line-width': 1.25 } }, before);
       ids.push(`${source}:fill`, `${source}:line`);
     }
     else if (kind === 'LINES') {
-      map.addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.lines, 0.85), 'line-width': ['get', '_w'] } }, before);
+      addLayer({ id: `${source}:line`, type: 'line', source, paint: { 'line-color': withAlpha(t.lines, 0.85), 'line-width': ['get', '_w'] } }, before);
       ids.push(`${source}:line`);
     }
     else if (kind === 'POINTS' && marker !== 'circle') {
       // triangles and squares: images scaled to each feature's size (MapLibre's circles can't take other shapes)
       const image = setMarkerImage(id, marker, t);
-      map.addLayer({
+      addLayer({
         id: `${source}:points`, type: 'symbol', source,
         layout: {
           'icon-image': image,
@@ -890,7 +1035,7 @@ export function createGlobe({
       ids.push(`${source}:points`);
     }
     else if (kind === 'POINTS') {
-      map.addLayer({
+      addLayer({
         id: `${source}:points`, type: 'circle', source, layout: { 'circle-sort-key': ['get', '_sort'] },
         paint: {
           'circle-radius': ['get', '_r'],
@@ -942,7 +1087,7 @@ export function createGlobe({
   }
 
   function applyTheme(t) {
-    const paint = (id, property, value) => map.getLayer(id) && map.setPaintProperty(id, property, value);
+    const paint = (id, property, value) => map.getLayer(id) && setPaint(id, property, value);
     paint('ocean', 'background-color', oceanColor(t));
     paint('graticule', 'line-color', t.graticule);
     paint('country-border', 'line-color', tiled ? borderColor(t, COUNTRY_INK) : t.border);
@@ -1084,7 +1229,7 @@ export function createGlobe({
    * only when the app has a card for them (OurAirports' scheduled-service list, not every airstrip OSM names).
    */
   function labelAt(point) {
-    if (map.getZoom() < BASE_ZOOM || getBase().subdivisions) {
+    if (distanceZoom() < BASE_ZOOM || getBase().subdivisions) {
       return null;
     }
     const box = [[point.x - 3, point.y - 3], [point.x + 3, point.y + 3]];
@@ -1152,7 +1297,7 @@ export function createGlobe({
       return;
     }
     let hit = hitAt(event.point);
-    if (map.getZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
+    if (distanceZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
       hit = null; // close in, the ground isn't the country: no outline or tooltip (clicks ignore it too)
     }
     map.getCanvas().style.cursor = hit?.type === 'compare' ? 'grab' : hit && hit.type !== 'sea' ? 'pointer' : '';
@@ -1190,7 +1335,7 @@ export function createGlobe({
     map.on('click', (event) => {
       clearTimeout(clickTimer);
       const hit = hitAt(event.point);
-      if (map.getZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
+      if (distanceZoom() >= DETAIL_ZOOM && !PICKABLE_CLOSE_IN.includes(hit?.type)) {
         return; // close in, a click on the ground isn't a request for the whole country (or to close the card)
       }
       const { clientX, clientY } = event.originalEvent;
@@ -1239,7 +1384,12 @@ export function createGlobe({
     map.on('mouseup', endDrag);
     map.on('touchend', endDrag);
     map.on('touchcancel', endDrag);
-    map.on('move', () => onMove?.());
+    map.on('move', () => {
+      if (loaded) {
+        followLatitude();
+      }
+      onMove?.();
+    });
     map.on('resize', render); // e.g. a phone turned sideways: the clear part of the screen changes
     map.on('moveend', () => onViewChange?.(viewNow()));
   }

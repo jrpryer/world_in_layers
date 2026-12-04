@@ -825,3 +825,27 @@ mind.
   Layers closes unless the visitor had folded it themselves; unfolding the card closes Layers; picking a
   country, past state, airport or flight closes Layers. Selections the visitor didn't make (unticking States in
   the panel, the timeline back to today) leave Layers open.
+
+
+### D34. The globe's detail follows the camera's height, not the zoom number (2026-12-03)
+
+The user noticed that, zoomed out just past where roads and city names go in Europe, dragging the globe south
+brought them back without any zooming, as if the ground had come closer. It hadn't: measured in the app, a drag
+from 52°N to 35°N kept the globe's scale on screen exactly (97.5 px a degree before and after), so the camera
+stayed at the same height. MapLibre's zoom *number* rose from 5.40 to 5.82, by design: on a globe it keeps a
+zoom level meaning the same scale as a flat web map at the centre's latitude, so at one height the number is
+higher towards the equator (by log2 of the ratio of the latitudes' cosines). The close-up map's thresholds
+(OpenStreetMap from 5.5, city names and main roads from 5.5, ...) were written against that number.
+
+- **Fix (globe.js):** every zoom in the globe's style (layers' min and max zoom, zoom stops in paint) is written
+  as it applies at 45°N/S, where the close-up map was tuned, and moves with the centre's latitude by the same
+  correction: +0.5 at the equator, -0.5 at 60°, held at -1 (~69°) towards the poles, in steps of 0.05. The
+  click rules keyed to BASE_ZOOM and DETAIL_ZOOM use the same "distance zoom". After the fix the same drag keeps
+  cities and roads hidden all the way to 23°N, and zooming in brings them in at the same height everywhere.
+- **How:** layers are added through `addLayer`/`setPaint`, which keep each layer's zooms as written. Min/max
+  zoom are set on MapLibre's own layer objects: its public `setLayerZoomRange` also makes every tile of the
+  layer's source be cut again (all of OpenStreetMap's), which a pan across a continent would trigger a dozen
+  times. The tiles are cut once with the widest range any latitude needs. If a MapLibre upgrade stops reading
+  those fields, detail falls back to following the zoom number, as before.
+- **Left on the zoom number:** text sizes (changing them lays every label out again, for a difference no one
+  sees), paint that reads feature data (changing it re-cuts the source's tiles), and which tiles MapLibre loads.
