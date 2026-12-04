@@ -133,15 +133,21 @@ public class StoryRepository {
 	/**
 	 * How many matching stories published in [from, to) are still stored, with their headlines: what
 	 * {@link #newest} lists. Stories without a country, or in one of {@code skip}, are left out.
+	 *
+	 * @param country only this country's (ISO code), or null for all
 	 */
-	public int storedCount(Instant from, Instant to, Measure measure, Set<String> skip) {
+	public int storedCount(Instant from, Instant to, Measure measure, Set<String> skip, String country) {
 		String skipped = skip.isEmpty() ? "" : "AND home_country NOT IN (:skip)";
+		String only = country == null ? "" : "AND home_country = :country";
 		var sql = jdbc.sql("""
 				SELECT count(*) FROM story
-				WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %s %s
-				""".formatted(measure.condition, skipped));
+				WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %s %s %s
+				""".formatted(measure.condition, skipped, only));
 		if (!skip.isEmpty()) {
 			sql = sql.param("skip", skip);
+		}
+		if (country != null) {
+			sql = sql.param("country", country);
 		}
 		return sql.param("from", utc(from)).param("to", utc(to)).query(Integer.class).single();
 	}
@@ -221,23 +227,29 @@ public class StoryRepository {
 	 * Matching stories published in [from, to), newest first, whatever their country: the stories the counts of
 	 * {@link #countsByCountry} are made of. Stories without a country, or in one of {@code skip}, are left out.
 	 *
-	 * @param after where the page starts (the last story of the previous page); null for the first page
+	 * @param country only this country's stories (ISO code), or null for all
+	 * @param after   where the page starts (the last story of the previous page); null for the first page
 	 */
-	public List<CountryStory> newest(Instant from, Instant to, Measure measure, Position after, Set<String> skip, int limit) {
+	public List<CountryStory> newest(Instant from, Instant to, Measure measure, String country, Position after, Set<String> skip,
+			int limit) {
 		String page = after == null ? "" : "AND (published_at, id) < (:afterAt, :afterId)";
 		String skipped = skip.isEmpty() ? "" : "AND home_country NOT IN (:skip)";
+		String only = country == null ? "" : "AND home_country = :country";
 		var sql = jdbc.sql("""
 				SELECT id, title, url, source_name, published_at, tier, is_crisis, title_from_url, origin, home_country FROM story
 				WHERE home_country IS NOT NULL AND NOT hidden AND published_at >= :from AND published_at < :to AND %s
-				%s %s
+				%s %s %s
 				ORDER BY published_at DESC, id DESC
 				LIMIT :limit
-				""".formatted(measure.condition, page, skipped));
+				""".formatted(measure.condition, page, skipped, only));
 		if (after != null) {
 			sql = sql.param("afterAt", utc(after.publishedAt())).param("afterId", after.id());
 		}
 		if (!skip.isEmpty()) {
 			sql = sql.param("skip", skip);
+		}
+		if (country != null) {
+			sql = sql.param("country", country);
 		}
 		return sql
 				.param("from", utc(from))

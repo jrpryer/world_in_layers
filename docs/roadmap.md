@@ -216,6 +216,11 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **News impact's list follows the selected country** (survey D36, 2026-12-04, the user's request): a
+  "From" filter under Show narrows the list to the selected country (World with nothing selected, and the
+  visitor can choose World). The card keeps its 10 newest and offers "See the other N stories in the News impact
+  list", which opens that list on the country.
+
 - [x] **Real GDELT headlines; the card follows Show; a month of stories** (survey D35, 2026-12-04, the user's
   requests): GDELT stories use the page's own title (and publication time) from GDELT's Knowledge Graph file,
   not one rebuilt from the address. The card's News lists the 10 newest stories with the layer's Show filter.

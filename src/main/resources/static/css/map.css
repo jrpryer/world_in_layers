@@ -373,6 +373,9 @@ h1, h2, h3 { margin: 0; }
 .layer-feed { font-size: 12px; }
 .layer-feed:empty { display: none; }
 .layer-feed .summary-title { color: var(--ink-2); margin-bottom: 4px; }
+/* "From: World / Ukraine": the list's country filter, which follows the selected country */
+.layer-feed .feed-from { margin-bottom: 6px; }
+.layer-feed .feed-from select:disabled { color: var(--muted); }
 .feed-list {
   list-style: none; margin: 0; padding: 0 2px 0 0; max-height: min(260px, 35vh); overflow-y: auto;
   border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline);

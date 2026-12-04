@@ -6,13 +6,19 @@ import java.util.List;
  * One page of a layer's scrollable list ({@code GET /api/layers/{id}/feed}), e.g. the stories behind News impact,
  * newest first.
  *
- * @param items this page
- * @param next  pass it back as {@code after} for the next page; null when there are no more
+ * @param items   this page
+ * @param next    pass it back as {@code after} for the next page; null when there are no more
+ * @param heading on the first page of a list narrowed to one country, what it holds ("472 Global-impact stories about
+ *                Ukraine, newest first"); null otherwise (the summary's {@code feed} names the whole list)
  */
-public record Feed(List<Item> items, String next) {
+public record Feed(List<Item> items, String next, String heading) {
 
 	public Feed {
 		items = List.copyOf(items);
+	}
+
+	public Feed(List<Item> items, String next) {
+		this(items, next, null);
 	}
 
 	/**

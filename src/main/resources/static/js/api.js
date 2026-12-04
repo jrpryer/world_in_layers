@@ -48,14 +48,17 @@ export const api = {
     return getJson(`/api/layers/${encodeURIComponent(id)}?${params}`, { signal });
   },
 
-  /** One page of a layer's scrollable list, e.g. News impact's stories: { items, next }. */
-  layerFeed(id, at, options, after, signal) {
+  /** One page of a layer's scrollable list, e.g. News impact's stories: { items, next, heading }. */
+  layerFeed(id, at, options, after, signal, region = null) {
     const params = new URLSearchParams(options);
     if (at) {
       params.set('at', at);
     }
     if (after) {
       params.set('after', after);
+    }
+    if (region) {
+      params.set('region', region); // only this country's stories (ISO 3166-1 alpha-2)
     }
     return getJson(`/api/layers/${encodeURIComponent(id)}/feed?${params}`, { signal });
   },

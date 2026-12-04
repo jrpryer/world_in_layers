@@ -161,7 +161,7 @@ public class NewsImpactLayer implements DataLayer {
 		if (!window.from().isBefore(retention.cutoff())) {
 			return new Summary(null, List.of(), lead, all + ", newest first");
 		}
-		int listed = stories.storedCount(window.from(), window.to(), measure, query.hidden());
+		int listed = stories.storedCount(window.from(), window.to(), measure, query.hidden(), null);
 		if (listed == 0) {
 			return new Summary(all + ". " + headlinesKept() + ", so none are left to list.", List.of(), lead, null);
 		}
@@ -201,9 +201,11 @@ public class NewsImpactLayer implements DataLayer {
 		if (partlyGone) {
 			lines.add(new Row(headlinesKept() + ": older stories are only counted on the map.", ""));
 		}
+		int more = found.total() - found.stories().size();
 		String title = newsTitle(measure) + about + " " + window.description()
-				+ (found.total() > found.stories().size() ? " (newest " + found.stories().size() + " of " + thousands(found.total()) + ")" : "");
-		return Optional.of(new CountrySection(DESCRIPTOR.id(), title, lines, SOURCE));
+				+ (more > 0 ? " (newest " + found.stories().size() + " of " + thousands(found.total()) + ")" : "");
+		// the rest are in the layer's list, narrowed to the country (which doesn't narrow by a picked place)
+		return Optional.of(new CountrySection(DESCRIPTOR.id(), title, lines, SOURCE, focus.isEmpty() ? Math.max(0, more) : 0));
 	}
 
 	/** "Global-impact news", "Crisis news" or "News": the card's heading for each Show choice. */
@@ -216,21 +218,43 @@ public class NewsImpactLayer implements DataLayer {
 	}
 
 	/**
-	 * Every story the map counts, newest first, whatever its country; clicking one selects its country. Pages are
-	 * keyed by the last story's time and id ("{microseconds since 1970}-{id}"), so stories collected while the
-	 * list is open don't shift it.
+	 * Every story the map counts, newest first, whatever its country, or only one country's (the list's "From"
+	 * filter); clicking one selects its country. Pages are keyed by the last story's time and id
+	 * ("{microseconds since 1970}-{id}"), so stories collected while the list is open don't shift it. The first page
+	 * of one country's list says what it holds, as the summary does for the whole list.
 	 */
 	@Override
-	public Optional<Feed> feed(LayerQuery query, String after, int limit) {
+	public Optional<Feed> feed(LayerQuery query, String region, String after, int limit) {
 		Window window = window(query);
-		List<CountryStory> page = stories.newest(window.from(), window.to(), measure(query), position(after), query.hidden(), limit + 1);
+		Measure measure = measure(query);
+		List<CountryStory> page = stories.newest(window.from(), window.to(), measure, region, position(after), query.hidden(), limit + 1);
 		Instant now = clock.instant();
 		List<Feed.Item> items = page.stream().limit(limit)
 				.map(s -> new Feed.Item(s.story().title(), s.story().url(), describe(s.story(), now, query.isPresent()),
 						s.country(), countryNames.getOrDefault(s.country(), s.country())))
 				.toList();
 		StoryRow last = page.size() > limit ? page.get(limit - 1).story() : null;
-		return Optional.of(new Feed(items, last == null ? null : ChronoUnit.MICROS.between(Instant.EPOCH, last.publishedAt()) + "-" + last.id()));
+		String next = last == null ? null : ChronoUnit.MICROS.between(Instant.EPOCH, last.publishedAt()) + "-" + last.id();
+		return Optional.of(new Feed(items, next, region != null && after == null ? heading(query, window, measure, region) : null));
+	}
+
+	/** "472 Global-impact stories about Ukraine, newest first", or why there are fewer, or none. */
+	private String heading(LayerQuery query, Window window, Measure measure, String region) {
+		String name = countryNames.getOrDefault(region, region);
+		int total = query.isHidden(region) ? 0 : stories.countsByCountry(window.from(), window.to(), measure).getOrDefault(region, 0);
+		if (total == 0) {
+			return "No " + noun(measure, 2) + " about " + name + " " + window.description();
+		}
+		String all = thousands(total) + " " + noun(measure, total) + " about " + name;
+		int listed = window.from().isBefore(retention.cutoff())
+				? stories.storedCount(window.from(), window.to(), measure, query.hidden(), region)
+				: total;
+		if (listed == total) {
+			return all + ", newest first";
+		}
+		return listed == 0
+				? all + ". " + headlinesKept() + ", so none are left to list."
+				: thousands(listed) + " of the " + all + ", newest first: " + headlinesKept().toLowerCase(Locale.ROOT);
 	}
 
 	static Position position(String after) {

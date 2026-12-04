@@ -109,15 +109,19 @@ function infoButton(title, text) {
 /**
  * @param keys number keys that show a layer while held: { base: { subdivisions: '1' }, layers: { 'news-impact': '2' },
  *             groups: { Travel: '9' } } (a group's key is for all its layers at once, and sits on its heading)
- * @param onFeed (descriptor, query, after, signal) => a page of the layer's list, { items, next }
- *               (GET /api/layers/{id}/feed), for the query given to setSummary
- * @param onPickRegion (code, descriptor) => selects a country, from a line of a layer's list or its lead line
+ * @param onFeed (descriptor, query, after, signal) => a page of the layer's list, { items, next, heading }
+ *               (GET /api/layers/{id}/feed), for the query given to setSummary plus { region }: the country its
+ *               "From" filter is set to, or null for the world
+ * @param onPickRegion (code, descriptor, { fromList }) => selects a country, from a line of a layer's list
+ *                     (fromList) or its lead line
  */
 export function createLayerPanel(root, {
   descriptors, state, onToggle, onOption, onBase, onFeed, onPickRegion, keys = { base: {}, layers: {}, groups: {} },
 }) {
   const rows = new Map();
   const baseInputs = new Map();
+  /** The selected country, { iso, name }, which a list's "From" filter switches to; null with none. */
+  let selected = null;
   const selects = new Map(); // "layer id|option key" -> its drop-down
   root.replaceChildren();
 
@@ -201,7 +205,12 @@ export function createLayerPanel(root, {
 
     input.addEventListener('change', () => onToggle(d, input.checked));
     wrap.append(row, body);
-    rows.set(d.id, { descriptor: d, wrap, input, body, lead, feed, legend, summary, status, feedKey: null, feedController: null });
+    rows.set(d.id, {
+      descriptor: d, wrap, input, body, lead, feed, legend, summary, status, feedKey: null, feedController: null,
+      // the list: its heading for the whole world (the summary's), what it's of ({ at, options }), whether its "From"
+      // filter is on the selected country or the world, and its heading element
+      feedHeading: null, feedQuery: null, scope: 'country', feedTitle: null, scrollToFeed: false,
+    });
     setOn(d.id, input.checked);
     return wrap;
   }
@@ -245,6 +254,7 @@ export function createLayerPanel(root, {
     r.feedController?.abort();
     r.feedController = null;
     r.feedKey = null;
+    r.feedTitle = null;
     r.feed.replaceChildren();
   }
 
@@ -269,7 +279,7 @@ export function createLayerPanel(root, {
       meta.append(pick);
       li.addEventListener('click', (event) => {
         if (!event.target.closest('a')) {
-          onPickRegion(item.region, d);
+          onPickRegion(item.region, d, { fromList: true });
         }
       });
     }
@@ -283,18 +293,71 @@ export function createLayerPanel(root, {
     return li;
   }
 
+  /** The country a list's "From" filter is on, or null for the world. */
+  function regionOf(r) {
+    return r.scope === 'country' && selected ? selected.iso : null;
+  }
+
+  /**
+   * Starts, restarts or just renames a layer's list for what it should now show: the summary's query, narrowed to
+   * the selected country when its "From" filter is on it.
+   */
+  function renderFeed(r) {
+    if (!r.feedHeading || !onFeed) {
+      stopFeed(r);
+      return;
+    }
+    const region = regionOf(r);
+    const key = JSON.stringify({ ...r.feedQuery, region });
+    if (r.feedKey === key && r.feedTitle) {
+      if (!region) {
+        r.feedTitle.textContent = r.feedHeading; // the same list, newly counted
+      }
+      return;
+    }
+    startFeed(r, region ? `Stories about ${selected.name}` : r.feedHeading, { ...r.feedQuery, region }, key);
+  }
+
+  /**
+   * "From: World / Ukraine": the list's country filter. It follows the selection (selecting a country switches it
+   * to that country) and can be put back to the world; with nothing selected it's the world.
+   */
+  function fromFilter(r, region) {
+    const label = el('label', 'layer-option feed-from');
+    label.append(document.createTextNode('From'));
+    const select = document.createElement('select');
+    select.append(new Option('World', ''));
+    if (selected) {
+      select.append(new Option(selected.name, selected.iso));
+    }
+    select.value = region || '';
+    select.disabled = !selected;
+    select.title = selected ? `Every story, or only ${selected.name}'s` : 'Select a country to list only its stories';
+    select.addEventListener('change', () => {
+      r.scope = select.value ? 'country' : 'world';
+      renderFeed(r);
+    });
+    label.append(select);
+    return label;
+  }
+
   /** A layer's scrollable list, a page at a time: the next page loads as the end comes into view. */
-  function startFeed(r, heading, query) {
+  function startFeed(r, heading, query, key) {
     stopFeed(r);
-    r.feedKey = JSON.stringify(query);
+    r.feedKey = key;
     const controller = new AbortController();
     r.feedController = controller;
     const title = el('div', 'summary-title', heading);
+    r.feedTitle = title;
     const list = el('ul', 'feed-list');
     list.setAttribute('aria-label', heading);
     const more = el('li', 'feed-more', 'Loading…');
     list.append(more);
-    r.feed.append(title, list);
+    r.feed.append(fromFilter(r, query.region), title, list);
+    if (r.scrollToFeed) {
+      r.scrollToFeed = false;
+      r.feed.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
 
     let next; // undefined: not loaded yet; null: no more pages
     let loading = false;
@@ -309,6 +372,11 @@ export function createLayerPanel(root, {
         const page = await onFeed(r.descriptor, query, next ?? null, controller.signal);
         if (controller.signal.aborted) {
           return;
+        }
+        if (page.heading) {
+          // a country's list says on its first page what it holds ("472 Global-impact stories about Ukraine")
+          title.textContent = page.heading;
+          list.setAttribute('aria-label', page.heading);
         }
         for (const item of page.items) {
           list.insertBefore(feedItem(item, r.descriptor), more);
@@ -402,14 +470,45 @@ export function createLayerPanel(root, {
       if (summary?.rows?.length) {
         r.summary.append(summaryTable(summary.rows));
       }
-      if (!summary?.feed || !onFeed) {
-        stopFeed(r);
+      r.feedHeading = summary?.feed || null;
+      r.feedQuery = feedQuery;
+      renderFeed(r);
+    },
+    /**
+     * The selected country, { iso, name }, or null: lists' "From" filters switch to it (or to the world when
+     * nothing is selected), unless keepScope (a line of a list was picked: that list stays as it is).
+     */
+    setSelection(country, { keepScope = false } = {}) {
+      const same = (country?.iso ?? null) === (selected?.iso ?? null);
+      selected = country;
+      for (const r of rows.values()) {
+        if (!same && !keepScope) {
+          r.scope = 'country';
+        }
+        if (r.feedHeading) {
+          // the filter's choices name the selected country, so it's drawn again even when the list stays
+          const key = JSON.stringify({ ...r.feedQuery, region: regionOf(r) });
+          if (same || r.feedKey !== key) {
+            renderFeed(r);
+          }
+          else {
+            r.feed.firstChild?.replaceWith(fromFilter(r, regionOf(r)));
+          }
+        }
       }
-      else if (r.feedKey === JSON.stringify(feedQuery) && r.feed.firstChild) {
-        r.feed.firstChild.textContent = summary.feed;
-      }
-      else {
-        startFeed(r, summary.feed, feedQuery);
+    },
+    /**
+     * Brings a layer's list into view, narrowed to the selected country (e.g. from the card's "See the other 462"):
+     * now if it's there, or once it has loaded.
+     */
+    showList(id) {
+      const r = rows.get(id);
+      r.scope = 'country';
+      r.scrollToFeed = true;
+      renderFeed(r);
+      if (r.scrollToFeed && r.feedTitle) {
+        r.scrollToFeed = false;
+        r.feed.scrollIntoView({ block: 'start', behavior: 'smooth' });
       }
     },
   };

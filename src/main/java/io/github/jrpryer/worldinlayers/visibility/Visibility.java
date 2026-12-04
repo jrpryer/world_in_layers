@@ -90,7 +90,7 @@ public class Visibility {
 	public CountrySection filter(CountrySection section) {
 		Set<String> hidden = hiddenIn(section.layerId());
 		return hidden.isEmpty() ? section
-				: new CountrySection(section.layerId(), section.title(), visibleRows(section.rows(), hidden), section.source());
+				: new CountrySection(section.layerId(), section.title(), visibleRows(section.rows(), hidden), section.source(), section.more());
 	}
 
 	private static List<Row> visibleRows(List<Row> rows, Set<String> hidden) {

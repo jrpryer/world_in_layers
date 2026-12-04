@@ -46,10 +46,12 @@ public interface DataLayer {
 	 * Optional: one page of the layer's scrollable list, for a layer whose {@link FeatureCollection.Summary#feed()}
 	 * names one (e.g. every story News impact counts). Served at {@code GET /api/layers/{id}/feed}.
 	 *
-	 * @param after the previous page's {@link Feed#next()}, or null for the first page
+	 * @param region only the lines about this country (ISO code; the list's "From" filter, which follows the
+	 *               selected country), or null for all of them
+	 * @param after  the previous page's {@link Feed#next()}, or null for the first page
 	 * @throws IllegalArgumentException if {@code after} isn't one of the layer's own
 	 */
-	default Optional<Feed> feed(LayerQuery query, String after, int limit) {
+	default Optional<Feed> feed(LayerQuery query, String region, String after, int limit) {
 		return Optional.empty();
 	}
 }

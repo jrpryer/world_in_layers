@@ -892,3 +892,23 @@ list was missing from the US card, and how to stop news filling the server's dis
     and says so; the card ends with "Headlines are kept for 31 days: older stories are only counted on the map."
   - Deleted rows' space is reused by PostgreSQL for new stories; the files don't shrink without a
     `VACUUM FULL`, but they stop growing once a month is stored.
+
+### D36. A list's "From" filter follows the selected country (2026-12-04)
+
+The user noticed Ukraine's card showed "newest 10 of 472" and asked first for a scrolling card, then instead
+("Or wait…") for a country filter on the layer's list that the selection sets, World with nothing selected,
+with the card kept to 10.
+
+- **The filter:** under Show, "From: World / {country}". Selecting a country (on the map, by search, from the
+  card's flags) sets every list's From to it; nothing selected (or an airport, a flight or a past state) puts it
+  back to World and greys it out ("Select a country to list only its stories"). The visitor can choose World
+  while a country is selected; selecting another country narrows the list again. Picking a story from the
+  World list selects its country but leaves the list on World, so the visitor doesn't lose their place.
+- **The server:** `GET /api/layers/{id}/feed?region=UA` (two letters, else 400) lists only that country's
+  stories, paged the same way, and its first page carries a heading for the list ("304 Global-impact stories
+  about Ukraine, newest first", "No stories about France in the last 72 hours", or the D35 wording when the
+  window reaches past the cut-off). `DataLayer.feed` takes the region; `Feed.heading` holds it.
+- **The card:** still the 10 newest. When there are more, its News ends with "See the other 294 stories in the
+  News impact list" (`CountrySection.more`), which switches the layer on if it's off, opens the Layers panel and
+  brings the list, narrowed to the country, into view. A card narrowed to a picked place keeps its "Show all
+  news for {country}" instead.

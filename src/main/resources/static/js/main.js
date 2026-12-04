@@ -595,6 +595,16 @@ const countryPanel = createCountryPanel($('country-panel'), {
   },
   // on a phone, unfolding the card closes the Layers panel (the two are never both open)
   onExpand: () => narrow() && setLayersCollapsed(true),
+  // "See the other 462 in the News impact list": that layer's list, of the selected country
+  onShowList: (id) => {
+    const d = descriptors.find((x) => x.id === id);
+    if (!d) {
+      return;
+    }
+    setLayerOn(d, true);
+    setLayersCollapsed(false);
+    panel.showList(id);
+  },
 });
 let countryController = null;
 /** A layer whose section the next country card opens at (a story picked from News impact's list: the news). */
@@ -611,12 +621,24 @@ function setPin(lonLat, label) {
 }
 
 /**
+ * Tells the Layers panel which country is selected, if any: a layer's list ("From") narrows to it. fromList: it
+ * was picked from a list, which stays as it is.
+ */
+function noteSelection({ fromList = false } = {}) {
+  const feature = state.country ? basemap.feature(state.country) : null;
+  const iso = feature?.get('iso');
+  panel?.setSelection(iso ? { iso, name: feature.get('name') } : null, { keepScope: fromList });
+}
+
+/**
  * @param place optional { name, kind, parent } shown at the top of the country panel, e.g. a state that
  *              was clicked or a city that was searched for
  * @param makeRoom false when it isn't the visitor's own pick (e.g. a switch in the Layers panel widened the
  *                 selection back to the country): the Layers panel stays open on a phone
+ * @param fromList it was picked from a layer's list (News impact's stories), which stays as it is rather than
+ *                 narrowing to this country
  */
-function selectCountry(code, { fit = true, place = null, makeRoom = true } = {}) {
+function selectCountry(code, { fit = true, place = null, makeRoom = true, fromList = false } = {}) {
   if (!basemap.feature(code)) {
     return false;
   }
@@ -634,6 +656,7 @@ function selectCountry(code, { fit = true, place = null, makeRoom = true } = {})
     setPin(null);
   }
   basemap.setSelected(code);
+  noteSelection({ fromList });
   // layers that follow the selection (Relations) switch to this country
   for (const e of active.values()) {
     if (followSelection(e.descriptor)) {
@@ -663,6 +686,7 @@ function selectPast(feature, { fit = true, place = null } = {}) {
   clearFlight();
   state.past = feature.get('gwcode');
   state.country = null;
+  noteSelection();
   state.airport = null;
   currentPlace = place;
   if (!place) {
@@ -699,6 +723,7 @@ async function selectAirport(code, { fit = true } = {}) {
   clearFlight();
   state.airport = code;
   state.country = null;
+  noteSelection();
   state.past = null;
   currentPlace = null;
   basemap.setSelected(null);
@@ -874,6 +899,7 @@ async function selectFlight(number, { fit = true } = {}) {
   state.flight = n;
   state.airport = null;
   state.country = null;
+  noteSelection();
   state.past = null;
   currentPlace = null;
   basemap.setSelected(null);
@@ -979,6 +1005,7 @@ function clearCountry() {
   state.airport = null;
   airportCard = null;
   state.country = null;
+  noteSelection();
   state.past = null;
   basemap.setSelectedPast(null);
   currentPlace = null;
@@ -1060,6 +1087,7 @@ async function goToPlace(place, { fit: frame = true } = {}) {
   }
   else {
     state.country = null;
+    noteSelection();
     currentPlace = null;
     basemap.setSelected(null);
     countryPanel.close();
@@ -2732,10 +2760,10 @@ async function start() {
     onOption: setOption,
     onBase: (id, on) => setBase(id, on, true),
     // a layer's list (News impact's stories): a line selects its country, whose card opens at that layer's section
-    onFeed: (d, query, after, signal) => api.layerFeed(d.id, query.at, query.options, after, signal),
-    onPickRegion: (code, d) => {
+    onFeed: (d, query, after, signal) => api.layerFeed(d.id, query.at, query.options, after, signal, query.region),
+    onPickRegion: (code, d, { fromList = false } = {}) => {
       cardScrollsTo = d.id;
-      selectCountry(code);
+      selectCountry(code, { fromList });
     },
     keys: keyHints(keyBindings),
   });

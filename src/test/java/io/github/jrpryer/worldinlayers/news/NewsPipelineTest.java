@@ -108,20 +108,36 @@ class NewsPipelineTest {
 				rss("https://t.example/k2", "Kenyan runners win in Berlin", null, null, now.minus(3, ChronoUnit.HOURS)),
 				rss("https://t.example/old", "Kenyan story from last month", null, null, now.minus(10, ChronoUnit.DAYS))));
 
-		var first = layer.feed(measure("all"), null, 2).orElseThrow();
+		var first = layer.feed(measure("all"), null, null, 2).orElseThrow();
 		assertThat(first.items()).extracting(i -> i.url()).containsExactly("https://t.example/k1", "https://t.example/i1");
 		assertThat(first.items().get(1)).satisfies(i -> {
 			assertThat(i.region()).isEqualTo("IN");
 			assertThat(i.place()).isEqualTo("India");
 			assertThat(i.meta()).startsWith("Test News · 2 h ago");
 		});
-		var second = layer.feed(measure("all"), first.next(), 2).orElseThrow();
+		var second = layer.feed(measure("all"), null, first.next(), 2).orElseThrow();
 		assertThat(second.items()).extracting(i -> i.url()).containsExactly("https://t.example/k2");
 		assertThat(second.next()).isNull();
 
 		// a country the admin has hidden isn't listed
-		assertThat(layer.feed(measure("all").withHidden(Set.of("KE")), null, 10).orElseThrow().items())
+		assertThat(layer.feed(measure("all").withHidden(Set.of("KE")), null, null, 10).orElseThrow().items())
 				.extracting(i -> i.region()).containsExactly("IN");
+
+		// the list's "From" filter: one country's stories, newest first, with a heading for what's in it
+		var kenya = layer.feed(measure("all"), "KE", null, 1).orElseThrow();
+		assertThat(kenya.heading()).isEqualTo("2 stories about Kenya, newest first");
+		assertThat(kenya.items()).extracting(i -> i.url()).containsExactly("https://t.example/k1");
+		var kenyaMore = layer.feed(measure("all"), "KE", kenya.next(), 1).orElseThrow();
+		assertThat(kenyaMore.items()).extracting(i -> i.url()).containsExactly("https://t.example/k2");
+		assertThat(kenyaMore.heading()).isNull(); // only the first page says
+		assertThat(layer.feed(measure("global"), "KE", null, 10).orElseThrow().heading())
+				.isEqualTo("1 Global-impact story about Kenya, newest first");
+		assertThat(layer.feed(measure("all"), "FR", null, 10).orElseThrow()).satisfies(f -> {
+			assertThat(f.items()).isEmpty();
+			assertThat(f.heading()).isEqualTo("No stories about France in the last 72 hours");
+		});
+		// the whole list's heading is the summary's
+		assertThat(first.heading()).isNull();
 	}
 
 	@Test
@@ -151,10 +167,12 @@ class NewsPipelineTest {
 
 		assertThat(layer.countrySection("KE", measure("all"))).hasValueSatisfying(section -> {
 			assertThat(section.title()).isEqualTo("News in the last 72 hours (newest 10 of 12)");
+			assertThat(section.more()).isEqualTo(2); // the card offers the rest in the layer's list
 			assertThat(section.rows()).hasSize(10).first().satisfies(r -> assertThat(r.url()).isEqualTo("https://t.example/s1"));
 		});
 		assertThat(layer.countrySection("KE", measure("global"))).hasValueSatisfying(section -> {
 			assertThat(section.title()).isEqualTo("Global-impact news in the last 72 hours");
+			assertThat(section.more()).isZero();
 			assertThat(section.rows()).extracting(r -> r.url()).containsExactly("https://t.example/s1", "https://t.example/s3",
 					"https://t.example/s5", "https://t.example/s7", "https://t.example/s9", "https://t.example/s11");
 		});
@@ -195,7 +213,7 @@ class NewsPipelineTest {
 		assertThat(summary.summary().feed()).isNull();
 		assertThat(summary.summary().title()).isEqualTo("2 Global-impact stories. Headlines are kept for " + retention.days()
 				+ " days, so none are left to list.");
-		assertThat(layer.feed(month, null, 10).orElseThrow().items()).isEmpty();
+		assertThat(layer.feed(month, null, null, 10).orElseThrow().items()).isEmpty();
 		assertThat(layer.countrySection("KE", month)).hasValueSatisfying(section ->
 				assertThat(section.rows()).last().satisfies(r ->
 						assertThat(r.label()).isEqualTo("Headlines are kept for " + retention.days() + " days: older stories are only counted on the map.")));

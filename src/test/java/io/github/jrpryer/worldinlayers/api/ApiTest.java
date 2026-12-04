@@ -171,6 +171,11 @@ class ApiTest {
 				.andExpect(jsonPath("$.items").isArray());
 		mvc.perform(get("/api/layers/news-impact/feed").param("after", "yesterday")).andExpect(status().isBadRequest());
 		mvc.perform(get("/api/layers/news-impact/feed").param("measure", "nope")).andExpect(status().isBadRequest());
+		// narrowed to one country (the list's "From" filter)
+		mvc.perform(get("/api/layers/news-impact/feed").param("region", "ua"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.heading").value(org.hamcrest.Matchers.containsString("Ukraine")));
+		mvc.perform(get("/api/layers/news-impact/feed").param("region", "Ukraine")).andExpect(status().isBadRequest());
 		// a layer without a list
 		mvc.perform(get("/api/layers/test-layer/feed")).andExpect(status().isNotFound());
 	}

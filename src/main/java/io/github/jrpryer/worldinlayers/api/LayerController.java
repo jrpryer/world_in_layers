@@ -67,15 +67,19 @@ class LayerController {
 	 * One page of a layer's scrollable list (e.g. the stories behind News impact), for the same query as
 	 * {@link #features}.
 	 *
-	 * @param after the previous page's {@code next}; omitted for the first page
+	 * @param region only the lines about this country (ISO 3166-1 alpha-2); omitted for all
+	 * @param after  the previous page's {@code next}; omitted for the first page
 	 */
 	@GetMapping("/{id}/feed")
-	Feed feed(@PathVariable String id, @RequestParam(required = false) String at, @RequestParam(required = false) String after,
-			@RequestParam Map<String, String> params) {
+	Feed feed(@PathVariable String id, @RequestParam(required = false) String at, @RequestParam(required = false) String region,
+			@RequestParam(required = false) String after, @RequestParam Map<String, String> params) {
 		DataLayer layer = find(id);
 		LayerQuery query = resolve(layer, at, params);
+		if (region != null && !region.matches("[A-Za-z]{2}")) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Not a country code: '" + region + "'");
+		}
 		try {
-			return layer.feed(query, after, FEED_PAGE)
+			return layer.feed(query, region == null ? null : region.toUpperCase(java.util.Locale.ROOT), after, FEED_PAGE)
 					.orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Layer '" + id + "' has no list"));
 		}
 		catch (IllegalArgumentException e) {

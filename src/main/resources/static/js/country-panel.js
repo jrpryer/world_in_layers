@@ -180,7 +180,7 @@ function ordered(sections, activeLayers) {
 
 export function createCountryPanel(root, {
   onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport, onSources = () => {},
-  onExpand = () => {},
+  onExpand = () => {}, onShowList = () => {},
 }) {
   let shownCode = null;
   /**
@@ -475,6 +475,15 @@ export function createCountryPanel(root, {
           widen.type = 'button';
           widen.addEventListener('click', onPickCountry);
           section.append(widen);
+        }
+        else if (s.more > 0) {
+          // the card keeps to the newest few: the rest are in the layer's own list, narrowed to this country
+          const n = s.more.toLocaleString('en');
+          const rest = el('button', 'text-button news-widen',
+            s.more === 1 ? 'See the other story in the News impact list' : `See the other ${n} stories in the News impact list`);
+          rest.type = 'button';
+          rest.addEventListener('click', () => onShowList(s.layerId));
+          section.append(rest);
         }
         cite(s.source && `${s.title}: ${s.source}`);
         parts.push(section);
