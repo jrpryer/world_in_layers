@@ -40,6 +40,8 @@ import org.springframework.stereotype.Component;
 public class TravelAdvisoriesLayer implements DataLayer {
 
 	public static final String ID = "travel-advisories";
+	/** The id of the card's "Traffic lane" row, which the card draws as arrows. */
+	public static final String TRAFFIC_ROW = "traffic";
 	static final String SOURCE = "US Department of State; UK FCDO (Open Government Licence); Global Affairs Canada "
 			+ "(Open Government Licence - Canada); German Federal Foreign Office open data; facts: Wikidata";
 
@@ -109,7 +111,8 @@ public class TravelAdvisoriesLayer implements DataLayer {
 						+ (f.voltage() == null ? "" : (f.plugs().isEmpty() ? "" : " · ") + f.voltage() + " V")));
 			}
 			if (f.drives() != null) {
-				rows.add(new Row("Traffic drives on the", f.drives()));
+				// "right" or "left"; the card draws it as two lanes, the side traffic keeps to in bold (D40)
+				rows.add(new Row("Traffic lane", f.drives(), null, TRAFFIC_ROW));
 			}
 			if (!f.emergency().isEmpty()) {
 				rows.add(new Row("Emergency numbers", String.join(", ", f.emergency())));

@@ -1039,3 +1039,18 @@ them back. They like the two staying separate cards, so they keep their own look
   bar stays out until that box closes. The first tap elsewhere closes it and tucks both away. A tap on the
   search bar itself leaves them out.
 - Wider screens are unchanged: Layers collapses to its header with "+", and the search bar always shows.
+
+### D40. Plainer card wording: a Relations heading that switches the layer, traffic lanes as arrows (2026-12-10)
+
+The user found some card text wordy and unclear.
+
+- **Relations:** the last row, "Its ties with other countries · N countries" (a button that showed them on the
+  map), is gone. Instead the section's **Relations** heading is the switch: it looks like the other headings
+  with a dotted underline, says "Show Relations on the map" on hover, and switches the layer on, showing the
+  selected country's relations (Relations follows the selection, D31). Clicked again it switches the layer
+  off. Like any shading layer, switching it on turns off another shading layer, such as News impact. Other
+  headings could do the same (`HEADING_TOGGLES` in `country-panel.js`); only Relations does so far.
+- **Travel info:** "Traffic drives on the · right" is now "Traffic lane" with two arrows, the lane traffic
+  keeps to bold and the oncoming one muted: driving on the right reads "↓ ↑", on the left "↑ ↓". Hovering
+  says "Traffic drives on the right". The server still sends "right" or "left" (row id `traffic`), and the
+  card draws the arrows.

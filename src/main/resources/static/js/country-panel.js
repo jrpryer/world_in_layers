@@ -125,9 +125,21 @@ function pickButton(title, onPick, ...children) {
  * A section heading; when the section's layer is switched on, a light highlight and an "On the map" tag tie
  * it to what's drawn.
  */
-function sectionHead(section, title, on) {
+function sectionHead(section, title, on, onToggle = null) {
   section.classList.toggle('on', on);
-  const h3 = el('h3', null, title);
+  const h3 = el('h3');
+  if (onToggle) {
+    // the heading itself switches its layer on or off (Relations: of this country)
+    const button = el('button', 'section-toggle', title);
+    button.type = 'button';
+    button.title = on ? `Hide ${title} on the map` : `Show ${title} on the map`;
+    button.setAttribute('aria-pressed', String(on));
+    button.addEventListener('click', onToggle);
+    h3.append(button);
+  }
+  else {
+    h3.textContent = title;
+  }
   if (on) {
     const tag = el('span', 'on-map', 'On the map');
     tag.title = 'This layer is switched on, so the map shows the same data';
@@ -168,6 +180,25 @@ const NEWS_LAYER = 'news-impact';
 const TRAVEL_LAYER = 'travel-advisories';
 /** The layer whose card rows (a country's airports) each open an airport's card. */
 const AIRPORTS_LAYER = 'airports';
+/** Layers whose card heading switches the layer on or off. */
+const HEADING_TOGGLES = new Set(['relations']);
+
+/**
+ * Travel info's "Traffic lane": two arrows, the lane traffic keeps to in bold, at that side. Driving on the
+ * right reads "↓ ↑" (oncoming traffic on the left), driving on the left "↑ ↓".
+ */
+function trafficLanes(side) {
+  if (side !== 'left' && side !== 'right') {
+    return side;
+  }
+  const lanes = el('span', 'traffic-lanes');
+  lanes.title = `Traffic drives on the ${side}`;
+  lanes.setAttribute('aria-label', lanes.title);
+  const own = el('b', 'lane-own', '↑');
+  const oncoming = el('span', 'lane-oncoming', '↓');
+  lanes.append(...(side === 'right' ? [oncoming, own] : [own, oncoming]));
+  return lanes;
+}
 
 /** "12,079 ft (3,682 m)" */
 function feetAndMetres(ft) {
@@ -468,7 +499,7 @@ function addFlightForm(requests, onChange) {
 
 export function createCountryPanel(root, {
   onClose, onPickCountry, onPickPlace, filterFor = () => null, onFilter, onPickAirport, onSources = () => {},
-  onExpand = () => {}, onShowList = () => {},
+  onExpand = () => {}, onShowList = () => {}, onToggleLayer = null,
 }) {
   let shownCode = null;
   /**
@@ -492,6 +523,9 @@ export function createCountryPanel(root, {
       if (section.layerId === AIRPORTS_LAYER && r.id && onPickAirport) {
         // an airport row opens that airport's card
         return [r.label, r.value, null, { title: `Show ${r.label}`, onClick: () => onPickAirport(r.id), shown: false }];
+      }
+      if (section.layerId === TRAVEL_LAYER && r.id === 'traffic') {
+        return [r.label, trafficLanes(r.value)];
       }
       const filter = r.url ? null : filterFor(section.layerId, r.id);
       return [r.label, r.value, r.url, filter && {
@@ -762,7 +796,8 @@ export function createCountryPanel(root, {
         if (s.layerId === NEWS_LAYER) {
           section.classList.add('country-news');
         }
-        sectionHead(section, s.title, activeLayers.includes(s.layerId));
+        sectionHead(section, s.title, activeLayers.includes(s.layerId),
+          HEADING_TOGGLES.has(s.layerId) && onToggleLayer ? () => onToggleLayer(s.layerId) : null);
         section.append(table(rowsOf(s)));
         if (s.layerId === NEWS_LAYER && newsFocus) {
           // narrowed to the picked place: one click widens it back to the whole country

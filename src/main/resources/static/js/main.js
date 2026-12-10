@@ -594,6 +594,13 @@ const countryPanel = createCountryPanel($('country-panel'), {
   onFilter: (f, value) => filterLayer(f.descriptor, f.option.key, value),
   // an airport in the country card's Airports section
   onPickAirport: (code) => selectAirport(code),
+  // a clickable section heading (Relations): its layer on or off; Relations then shows this country's
+  onToggleLayer: (id) => {
+    const d = descriptors.find((x) => x.id === id);
+    if (d) {
+      setLayerOn(d, !active.has(id));
+    }
+  },
   // the card's sources go in the credits box, not on the card
   onSources: (sources) => {
     cardSources = sources;

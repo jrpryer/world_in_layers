@@ -44,8 +44,8 @@ class RelationsLayerTest {
 	void theCardListsGroupsAndConflictsAndOffersTheMap() {
 		CountrySection france = layer.countrySection("FR", LayerQuery.present()).orElseThrow();
 		assertThat(france.title()).isEqualTo("Relations");
-		assertThat(france.rows()).extracting(Row::label).containsExactly("Military alliances", "Economic blocs", "Groups", "Its ties with other countries");
-		assertThat(france.rows().getLast().id()).isEqualTo("FR"); // a choice of "Relations of": a map filter in the card
+		// no "ties" count: the card's heading switches the layer on instead
+		assertThat(france.rows()).extracting(Row::label).containsExactly("Military alliances", "Economic blocs", "Groups");
 		CountrySection ukraine = layer.countrySection("UA", LayerQuery.present()).orElseThrow();
 		assertThat(ukraine.rows().get(0).value()).isEqualTo("Ongoing conflict since 2022 · also involves Belarus, Russia");
 		assertThat(layer.countrySection("ZZ", LayerQuery.present())).isEmpty();

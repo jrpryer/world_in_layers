@@ -223,6 +223,10 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **Plainer card wording** (survey D40, 2026-12-10, the user's request): the Relations heading switches the
+  Relations layer on or off, in place of the "Its ties with other countries" row; Travel info's traffic side is a
+  "Traffic lane" row drawn as arrows (↓ ↑ for driving on the right, ↑ ↓ on the left).
+
 - [x] **On phones, search and Layers slide away together** (survey D39, 2026-12-10, the user's request): folding
   Layers slides it and the search bar off to the left, behind a small "›" tab at the top-left that brings both
   back.

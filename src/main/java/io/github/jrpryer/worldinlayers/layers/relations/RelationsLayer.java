@@ -179,8 +179,7 @@ public class RelationsLayer implements DataLayer {
 		if (rows.isEmpty()) {
 			return Optional.empty();
 		}
-		// the row's id is a choice of "Relations of": the card makes it a button that shows them on the map
-		rows.add(new Row("Its ties with other countries", ties(iso).size() + " countries", null, iso));
+		// the card's "Relations" heading switches the layer on, showing this country's relations (D40)
 		return Optional.of(new CountrySection(ID, "Relations", rows, SOURCE));
 	}
 

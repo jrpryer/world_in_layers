@@ -138,9 +138,10 @@ class AdvisoriesTest {
 		CountrySection france = new TravelAdvisoriesLayer(loaded(), facts).countrySection("FR", LayerQuery.present()).orElseThrow();
 		assertThat(france.rows()).extracting(Row::label, Row::value).containsExactly(
 				org.assertj.core.groups.Tuple.tuple("Plugs", "Type C, E · 230 V"),
-				org.assertj.core.groups.Tuple.tuple("Traffic drives on the", "right"),
+				org.assertj.core.groups.Tuple.tuple("Traffic lane", "right"),
 				org.assertj.core.groups.Tuple.tuple("Emergency numbers", "112, 15"),
 				org.assertj.core.groups.Tuple.tuple("Calling code", "+33"));
+		assertThat(france.rows().get(1).id()).isEqualTo(TravelAdvisoriesLayer.TRAFFIC_ROW); // the card draws it as lanes
 		assertThat(new TravelFacts().of("GB")).map(TravelFacts.Facts::drives).contains("left"); // the bundled file
 	}
 }
