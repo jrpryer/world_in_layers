@@ -11,25 +11,34 @@ import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Regenerates the classifier's reference lists from Wikidata:
+ * Regenerates the reference lists:
  *
- *   src/main/resources/reference/countries.yml          sovereign states, their names and demonyms
- *   src/main/resources/reference/political-leaders.yml  current heads of state and government
+ *   src/main/resources/reference/countries.yml          sovereign states, their names and demonyms (Wikidata)
+ *   src/main/resources/reference/political-leaders.yml  current heads of state and government, with their
+ *                                                       party (Wikidata)
+ *   src/main/resources/reference/government-types.yml   each country's form of government (CIA World Factbook)
  *
  * Run from the repository root (needs only a JDK, no build):
  *
- *   java scripts/RefreshReferenceLists.java
+ *   java scripts/RefreshReferenceLists.java              countries and leaders
+ *   java scripts/RefreshReferenceLists.java government   government types only (the Factbook no longer
+ *                                                        changes, so this rarely needs re-running)
  *
- * Both files are overwritten. Make lasting corrections in the EXTRA_* and SKIP_* tables below, then re-run,
- * so the fixes survive the next refresh. Review the git diff before committing the new lists.
+ * The files are overwritten. Make lasting corrections in the EXTRA_*, SKIP_*, PARTY_PICKS and GOVERNMENT_FIXES
+ * tables below, then re-run, so the fixes survive the next refresh. Review the git diff before committing the
+ * new lists.
  */
 public class RefreshReferenceLists {
 
@@ -102,14 +111,22 @@ public class RefreshReferenceLists {
 		String today = LocalDate.now().toString();
 
 		Map<String, CountryRow> countries = loadCountries(http);
+		if (args.length > 0 && args[0].equals("government")) {
+			Map<String, String> governments = loadGovernments(http, countries);
+			Path governmentsFile = OUT_DIR.resolve("government-types.yml");
+			Files.writeString(governmentsFile, governmentsYaml(governments, today), StandardCharsets.UTF_8);
+			System.out.println("Wrote " + governments.size() + " government types to " + governmentsFile);
+			return;
+		}
 		Path countriesFile = OUT_DIR.resolve("countries.yml");
 		Files.writeString(countriesFile, countriesYaml(countries, today), StandardCharsets.UTF_8);
 		System.out.println("Wrote " + countries.size() + " countries to " + countriesFile);
 
 		List<LeaderRow> leaders = loadLeaders(http, countries.keySet());
+		Map<String, String> parties = loadParties(http, leaders, today);
 		Path leadersFile = OUT_DIR.resolve("political-leaders.yml");
-		Files.writeString(leadersFile, leadersYaml(leaders, today), StandardCharsets.UTF_8);
-		System.out.println("Wrote " + leaders.size() + " leaders to " + leadersFile);
+		Files.writeString(leadersFile, leadersYaml(leaders, parties, today), StandardCharsets.UTF_8);
+		System.out.println("Wrote " + leaders.size() + " leaders (" + parties.size() + " with a party) to " + leadersFile);
 	}
 
 	// ---------------------------------------------------------------- countries
@@ -147,9 +164,12 @@ public class RefreshReferenceLists {
 				       (GROUP_CONCAT(DISTINCT ?fipsCode; separator="|") AS ?fips)
 				       (GROUP_CONCAT(DISTINCT ?capitalName; separator="|") AS ?capitals) WHERE {
 				  ?country wdt:P31 wd:Q3624078 ;
-				           wdt:P297 ?iso ;
-				           rdfs:label ?label .
-				  FILTER(LANG(?label) = "en")
+				           wdt:P297 ?iso .
+				  # Some names now live only in the language-neutral "mul" label (Angola since late 2026), so fall back to it.
+				  OPTIONAL { ?country rdfs:label ?enLabel . FILTER(LANG(?enLabel) = "en") }
+				  OPTIONAL { ?country rdfs:label ?mulLabel . FILTER(LANG(?mulLabel) = "mul") }
+				  BIND(COALESCE(?enLabel, ?mulLabel) AS ?label)
+				  FILTER(BOUND(?label))
 				  FILTER NOT EXISTS { ?country wdt:P576 ?dissolved }
 				  OPTIONAL { ?country wdt:P1549 ?demonym . FILTER(LANG(?demonym) = "en") }
 				  OPTIONAL { ?country wdt:P901 ?fipsCode }
@@ -323,8 +343,8 @@ public class RefreshReferenceLists {
 		return leaders;
 	}
 
-	static String leadersYaml(List<LeaderRow> leaders, String today) {
-		StringBuilder out = new StringBuilder(header("current heads of state and government", today));
+	static String leadersYaml(List<LeaderRow> leaders, Map<String, String> parties, String today) {
+		StringBuilder out = new StringBuilder(header("current heads of state and government, with their party", today));
 		out.append("leaders:\n");
 		for (LeaderRow l : leaders) {
 			out.append("  - name: ").append(q(l.name())).append('\n');
@@ -332,6 +352,220 @@ public class RefreshReferenceLists {
 			out.append("    countries: ").append(list(l.countries())).append('\n');
 			out.append("    roles: ").append(list(l.roles())).append('\n');
 			out.append("    wikidata: ").append(q(l.wikidata())).append('\n');
+			if (parties.containsKey(l.wikidata())) {
+				out.append("    party: ").append(q(parties.get(l.wikidata()))).append('\n');
+			}
+		}
+		return out.toString();
+	}
+
+	// ---------------------------------------------------------------- parties
+
+	/** Wikidata's "independent politician", given as a party. Shown as "Independent". */
+	static final String INDEPENDENT = "Q327591";
+
+	/**
+	 * Which party to show where Wikidata lists several current ones and the rules in loadParties can't choose
+	 * (no preferred rank, no start dates). Keyed by the leader's Wikidata id. The value must be one of the
+	 * party labels Wikidata gives for that leader, so a pick never adds a party Wikidata doesn't have.
+	 * Leaders left ambiguous get no party, and the run lists them.
+	 */
+	static final Map<String, String> PARTY_PICKS = Map.ofEntries(
+			Map.entry("Q11509", "National Congress for Timorese Reconstruction"), // Xanana Gusmão founded and leads it
+			Map.entry("Q19946921", "Broad Front"), // Yamandú Orsi: his MPP is a faction inside the Broad Front
+			Map.entry("Q269909", "Labour Party"), // Andy Burnham sits as Labour Co-operative
+			Map.entry("Q297825", "Democratic Front"), // Željko Komšić founded it after leaving the SDP
+			Map.entry("Q4777855", "National People's Power"), // Anura Kumara Dissanayake: the alliance that governs
+			Map.entry("Q981549", "People's Alliance")); // Sitiveni Rabuka founded it in 2020
+
+	record PartyCandidate(String party, String label, boolean preferred, String start) {
+	}
+
+	/**
+	 * Each leader's current party (keyed by the leader's Wikidata id), as its English label. Current means no
+	 * end date, not deprecated, and in a party that hasn't been dissolved. Where several remain, a "preferred"
+	 * statement wins, then a real party over "independent politician", then the latest start date, then
+	 * PARTY_PICKS. Monarchs and others with no party are simply left out.
+	 */
+	static Map<String, String> loadParties(HttpClient http, List<LeaderRow> leaders, String today)
+			throws IOException, InterruptedException {
+		StringBuilder ids = new StringBuilder();
+		for (LeaderRow l : leaders) {
+			ids.append(" wd:").append(l.wikidata());
+		}
+		String query = """
+				SELECT ?person ?party ?partyLabel ?rank ?start ?dissolved WHERE {
+				  VALUES ?person {%s }
+				  ?person p:P102 ?st . ?st ps:P102 ?party ; wikibase:rank ?rank .
+				  FILTER NOT EXISTS { ?st pq:P582 ?ended }
+				  OPTIONAL { ?st pq:P580 ?start }
+				  OPTIONAL { ?party wdt:P576 ?dissolved }
+				  OPTIONAL { ?party rdfs:label ?enName . FILTER(LANG(?enName) = "en") }
+				  OPTIONAL { ?party rdfs:label ?mulName . FILTER(LANG(?mulName) = "mul") }
+				  BIND(COALESCE(?enName, ?mulName) AS ?partyLabel)
+				  FILTER(BOUND(?partyLabel))
+				}
+				""".formatted(ids);
+		Map<String, Map<String, PartyCandidate>> byPerson = new HashMap<>();
+		Set<String> dissolved = new HashSet<>();
+		for (Map<String, String> row : sparql(http, query)) {
+			if (row.get("rank").endsWith("DeprecatedRank")) {
+				continue;
+			}
+			String party = entityId(row.get("party"));
+			String ended = row.getOrDefault("dissolved", "");
+			if (!ended.isEmpty() && ended.compareTo(today) <= 0) {
+				dissolved.add(party);
+			}
+			// one row per start date or dissolution date, so the same membership can come back more than once
+			PartyCandidate found = new PartyCandidate(party, row.get("partyLabel"),
+					row.get("rank").endsWith("PreferredRank"), row.getOrDefault("start", ""));
+			byPerson.computeIfAbsent(entityId(row.get("person")), k -> new LinkedHashMap<>()).merge(party, found,
+					(a, b) -> new PartyCandidate(party, a.label(), a.preferred() || b.preferred(),
+							a.start().compareTo(b.start()) >= 0 ? a.start() : b.start()));
+		}
+
+		Map<String, String> parties = new LinkedHashMap<>();
+		for (LeaderRow leader : leaders) {
+			List<PartyCandidate> left = new ArrayList<>(byPerson.getOrDefault(leader.wikidata(), Map.of()).values());
+			left.removeIf(c -> dissolved.contains(c.party()));
+			if (left.stream().anyMatch(PartyCandidate::preferred)) {
+				left.removeIf(c -> !c.preferred());
+			}
+			if (left.stream().anyMatch(c -> !c.party().equals(INDEPENDENT))) {
+				left.removeIf(c -> c.party().equals(INDEPENDENT));
+			}
+			String latest = left.stream().map(PartyCandidate::start).max(Comparator.naturalOrder()).orElse("");
+			if (left.size() > 1 && !latest.isEmpty()) {
+				left.removeIf(c -> !c.start().equals(latest));
+			}
+			String pick = PARTY_PICKS.get(leader.wikidata());
+			if (left.size() > 1 && pick != null) {
+				List<PartyCandidate> picked = left.stream().filter(c -> c.label().equals(pick)).toList();
+				if (picked.isEmpty()) {
+					System.out.println("PARTY_PICKS has \"" + pick + "\" for " + leader.name()
+							+ ", but Wikidata no longer lists it for them; update the pick.");
+				}
+				else {
+					left = new ArrayList<>(picked);
+				}
+			}
+			if (left.size() == 1) {
+				PartyCandidate party = left.get(0);
+				parties.put(leader.wikidata(), party.party().equals(INDEPENDENT) ? "Independent" : party.label());
+			}
+			else if (left.size() > 1) {
+				System.out.println("No party shown for " + leader.name() + " (" + leader.wikidata() + "): Wikidata lists "
+						+ left.stream().map(PartyCandidate::label).toList() + ". Add a PARTY_PICKS entry to choose one.");
+			}
+		}
+		return parties;
+	}
+
+	// ---------------------------------------------------------------- government types
+
+	/**
+	 * The CIA ended the World Factbook in February 2026; its last edition lives on in the factbook/factbook.json
+	 * mirror (CC0), which files each country under a region folder by its FIPS 10-4 code (France: europe/fr.json).
+	 */
+	static final String FACTBOOK_FILES = "https://raw.githubusercontent.com/factbook/factbook.json/master/";
+	static final String FACTBOOK_TREE = "https://api.github.com/repos/factbook/factbook.json/git/trees/master?recursive=1";
+
+	/** Where a government has changed since the Factbook's last edition. Keyed by ISO code; lower case like the Factbook. */
+	static final Map<String, String> GOVERNMENT_FIXES = Map.of();
+
+	static final Pattern FACTBOOK_PATH = Pattern.compile("\"path\"\\s*:\\s*\"([a-z-]+/([a-z]{2})\\.json)\"");
+	static final Pattern GOVERNMENT_TYPE =
+			Pattern.compile("\"Government type\"\\s*:\\s*\\{\\s*\"text\"\\s*:\\s*\"((?:[^\"\\\\]|\\\\.)*)\"");
+
+	/** ISO code -> the Factbook's "Government type", e.g. "constitutional federal republic". */
+	static Map<String, String> loadGovernments(HttpClient http, Map<String, CountryRow> countries)
+			throws IOException, InterruptedException {
+		Map<String, String> pathByFips = new HashMap<>();
+		Matcher paths = FACTBOOK_PATH.matcher(get(http, FACTBOOK_TREE));
+		while (paths.find()) {
+			pathByFips.put(paths.group(2).toUpperCase(), paths.group(1));
+		}
+		Map<String, String> byIso = new TreeMap<>();
+		for (CountryRow country : countries.values()) {
+			for (String fips : country.fips()) {
+				String path = pathByFips.get(fips);
+				Matcher type = path == null ? null : GOVERNMENT_TYPE.matcher(get(http, FACTBOOK_FILES + path));
+				if (type != null && type.find()) {
+					byIso.put(country.iso(), unescapeJson(type.group(1)).strip());
+					break;
+				}
+			}
+			if (!byIso.containsKey(country.iso()) && !GOVERNMENT_FIXES.containsKey(country.iso())) {
+				System.out.println("No Factbook government type for " + country.iso() + " " + country.displayName()
+						+ " (FIPS " + country.fips() + ")");
+			}
+		}
+		byIso.putAll(GOVERNMENT_FIXES);
+		return byIso;
+	}
+
+	/**
+	 * Writes {@code type}, a short form for the card, and {@code full}, the Factbook's whole text, when they differ.
+	 */
+	static String governmentsYaml(Map<String, String> governments, String today) {
+		StringBuilder out = new StringBuilder()
+				.append("# GENERATED by scripts/RefreshReferenceLists.java (government) on ").append(today)
+				.append(": each country's form of government,\n")
+				.append("# from the CIA World Factbook's final edition (public domain; the CIA ended it in February 2026),\n")
+				.append("# read from the factbook/factbook.json mirror (CC0). type is shortened for the card; full is the whole text.\n")
+				.append("# Do not edit by hand. Put corrections in the script's GOVERNMENT_FIXES table and re-run it.\n\n")
+				.append("governments:\n");
+		governments.forEach((iso, text) -> {
+			String full = text.replace("&nbsp;", " ").replaceAll("\\s+", " ").strip();
+			String type = shortGovernment(full);
+			out.append("  - iso: ").append(q(iso)).append('\n').append("    type: ").append(q(type)).append('\n');
+			if (!type.equals(full)) {
+				out.append("    full: ").append(q(full)).append('\n');
+			}
+		});
+		return out.toString();
+	}
+
+	/**
+	 * The Factbook's main clause, without asides in brackets, plus any short qualifier after it:
+	 * "presidential republic; highly authoritarian" stays whole, while notes and longer explanations
+	 * ("the two princes are the President of France and...") are left to the full text.
+	 */
+	static String shortGovernment(String full) {
+		String[] clauses = full.replaceAll("\\s*\\([^)]*\\)", "").split("\\s*;\\s*");
+		List<String> kept = new ArrayList<>(List.of(clauses[0].strip()));
+		for (int i = 1; i < clauses.length; i++) {
+			String clause = clauses[i].strip();
+			if (!clause.startsWith("note") && clause.split(" ").length <= 3) {
+				kept.add(clause);
+			}
+		}
+		return String.join("; ", kept);
+	}
+
+	/** Decodes a JSON string's escapes (\" \\ \/ \n \t \\uXXXX). */
+	static String unescapeJson(String s) {
+		StringBuilder out = new StringBuilder();
+		for (int i = 0; i < s.length(); i++) {
+			char c = s.charAt(i);
+			if (c != '\\' || i + 1 == s.length()) {
+				out.append(c);
+				continue;
+			}
+			char next = s.charAt(++i);
+			switch (next) {
+				case 'n' -> out.append('\n');
+				case 't' -> out.append('\t');
+				case 'r' -> out.append('\r');
+				case 'b' -> out.append('\b');
+				case 'f' -> out.append('\f');
+				case 'u' -> {
+					out.append((char) Integer.parseInt(s.substring(i + 1, i + 5), 16));
+					i += 4;
+				}
+				default -> out.append(next); // \" \\ \/
+			}
 		}
 		return out.toString();
 	}
@@ -353,13 +587,36 @@ public class RefreshReferenceLists {
 		return "[" + String.join(", ", quoted) + "]";
 	}
 
-	/** Runs a SPARQL query and returns rows keyed by column name (CSV results). */
+	/** "http://www.wikidata.org/entity/Q22686" -> "Q22686" */
+	static String entityId(String uri) {
+		return uri.substring(uri.lastIndexOf('/') + 1);
+	}
+
+	/** A plain GET, as text. */
+	static String get(HttpClient http, String url) throws IOException, InterruptedException {
+		HttpRequest request = HttpRequest.newBuilder(URI.create(url))
+				.header("User-Agent", USER_AGENT)
+				.timeout(Duration.ofSeconds(60))
+				.GET().build();
+		HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+		if (response.statusCode() != 200) {
+			throw new IOException(url + " returned HTTP " + response.statusCode());
+		}
+		return response.body();
+	}
+
+	/**
+	 * Runs a SPARQL query and returns rows keyed by column name (CSV results). Sent as a form POST, because
+	 * the party query lists every leader and would make too long a URL.
+	 */
 	static List<Map<String, String>> sparql(HttpClient http, String query) throws IOException, InterruptedException {
-		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT + "?query=" + URLEncoder.encode(query, StandardCharsets.UTF_8)))
+		HttpRequest request = HttpRequest.newBuilder(URI.create(ENDPOINT))
 				.header("Accept", "text/csv")
+				.header("Content-Type", "application/x-www-form-urlencoded")
 				.header("User-Agent", USER_AGENT)
 				.timeout(Duration.ofSeconds(90))
-				.GET().build();
+				.POST(HttpRequest.BodyPublishers.ofString("query=" + URLEncoder.encode(query, StandardCharsets.UTF_8)))
+				.build();
 		HttpResponse<String> response = http.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
 		for (int attempt = 2; attempt <= 3 && response.statusCode() >= 500; attempt++) {
 			System.out.println("Wikidata returned HTTP " + response.statusCode() + ", retrying (attempt " + attempt + " of 3)...");

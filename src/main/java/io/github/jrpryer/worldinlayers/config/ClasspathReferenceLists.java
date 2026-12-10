@@ -9,6 +9,7 @@ import java.util.Comparator;
 import java.util.List;
 
 import io.github.jrpryer.worldinlayers.classify.Country;
+import io.github.jrpryer.worldinlayers.classify.GovernmentTypes;
 import io.github.jrpryer.worldinlayers.classify.KeywordList;
 import io.github.jrpryer.worldinlayers.classify.Leader;
 import io.github.jrpryer.worldinlayers.classify.ReferenceListParser;
@@ -28,8 +29,19 @@ public final class ClasspathReferenceLists {
 	public static final String KEYWORD_FILES = "classpath:keywords/*.yml";
 	public static final String COUNTRIES_FILE = "classpath:reference/countries.yml";
 	public static final String LEADERS_FILE = "classpath:reference/political-leaders.yml";
+	public static final String GOVERNMENTS_FILE = "classpath:reference/government-types.yml";
 
 	private ClasspathReferenceLists() {
+	}
+
+	/** reference/government-types.yml, for the country card (the classifier doesn't use it). */
+	public static GovernmentTypes loadGovernmentTypes(ResourceLoader loader) {
+		try (InputStream in = loader.getResource(GOVERNMENTS_FILE).getInputStream()) {
+			return new ReferenceListParser().parseGovernmentTypes(in, "reference/government-types.yml");
+		}
+		catch (IOException e) {
+			throw new UncheckedIOException("Could not read the government types", e);
+		}
 	}
 
 	public static ReferenceLists load(ResourceLoader loader) {

@@ -989,3 +989,53 @@ D19's free-data-only rule now has one exception, with the user's OK.
     reason for a bad link).
   - `GET /api/airports/{code}/walk?from=B07&to=A62` returns the walk, or the problem, with `temporary` when
     asking again later may help.
+
+### D38. Form of government and leaders' parties on the card (2026-12-10)
+
+The user asked for the government type under Leaders ("a democracy, dictatorship, communist, etc.") and each
+leader's party as a small tag after their name, e.g. "Donald Trump (Republican Party)". Offered three sources
+for the government type, they chose the CIA World Factbook's wording only, without V-Dem's yearly
+democracy/autocracy rating.
+
+- **Government type:** the Factbook's "Government type" ("constitutional federal republic", "communist
+  party-led state", "dictatorship, single-party communist state", "absolute monarchy"). The CIA ended the
+  Factbook in February 2026, so this is its final edition, frozen (public domain), read from the
+  factbook/factbook.json mirror (CC0) by `java scripts/RefreshReferenceLists.java government` into
+  `reference/government-types.yml`. The mirror files countries by FIPS 10-4 code, which `countries.yml`
+  already has; 194 of 196 countries are covered (not Palestine). The card shows a short form: the main
+  clause without bracketed asides, plus qualifiers of up to three words ("presidential republic; highly
+  authoritarian", "…; a Commonwealth realm"). The whole text is kept as `full` and shown on hover. Changes
+  since the last edition go in the script's `GOVERNMENT_FIXES`. Wikidata's "basic form of government" (P122)
+  was too uneven to use (Cuba: only "unitary state").
+- **Parties:** Wikidata's "member of political party" (P102) on each leader, in `political-leaders.yml` as
+  `party`. Current = no end date, not deprecated, party not dissolved. Where several remain: a preferred
+  statement, then a real party over "independent politician" (shown as "Independent"), then the latest
+  start date, then `PARTY_PICKS` (a choice among Wikidata's own candidates, never a new party). Leaders
+  still ambiguous get no party, and the run lists them (Fiamē Naomi Mataʻafa, 2026-12-10). 236 of 326
+  leaders have a party; monarchs and most others without one simply show their name.
+- **The card:** under the Leaders heading, the form of government on its own line; each leader's party after
+  the name, smaller and muted, moving whole to the next line when it doesn't fit. Both are present-day only,
+  hidden on past years like the leaders. `GET /api/countries/{iso}` gained `government` (`type`, `full`) and
+  each leader's `party`.
+- **Wikidata labels:** the refresh found Angola's English label folded into the language-neutral "mul" label,
+  which dropped Angola and its president from the lists. The country query now falls back to "mul", as the
+  leaders query already did.
+- **Typing on phones:** iOS zooms the page in when a text box under 16px gets focus, and doesn't zoom back
+  out. On touch screens (`hover: none` and `pointer: coarse`) the search box and the trip fields are 16px.
+  `maximum-scale=1` would also stop it, but takes pinch-zoom away on Android.
+
+### D39. On phones, search and Layers slide away together (2026-12-10)
+
+The user found the folded Layers panel (its header row) and the search bar still took a lot of a phone's
+screen, and asked for both to slide into the left edge when Layers is folded, with a small chevron to bring
+them back. They like the two staying separate cards, so they keep their own look and only share this state.
+
+- **Phones only** (under 760px wide, like D33's folding card): folding Layers ("‹", "Hide search and
+  layers") slides the search bar and the Layers panel off to the left (`.panels-tucked` on the body, a 0.25 s
+  slide). They're also hidden from taps and from the keyboard. A "›" tab at the top-left edge brings both
+  back with Layers open. Anything that folded Layers before (choosing a country, a search result, unfolding
+  the card) now tucks both away, and opening Layers still folds the card, so the two are never both open.
+- **On arrival:** the sources box opens inside the search bar, as OpenStreetMap's guidelines ask, so the search
+  bar stays out until that box closes. The first tap elsewhere closes it and tucks both away. A tap on the
+  search bar itself leaves them out.
+- Wider screens are unchanged: Layers collapses to its header with "+", and the search bar always shows.

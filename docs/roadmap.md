@@ -223,6 +223,18 @@ the globe can place accurately. **Decided 2026-11-30: zooming far in on the flat
 
 ## Done
 
+- [x] **On phones, search and Layers slide away together** (survey D39, 2026-12-10, the user's request): folding
+  Layers slides it and the search bar off to the left, behind a small "›" tab at the top-left that brings both
+  back.
+
+- [x] **Form of government and leaders' parties** (survey D38, 2026-12-10, the user's request): the card's
+  Leaders section opens with the country's form of government from the CIA World Factbook's final edition
+  ("Constitutional federal republic"), and each leader's party follows their name ("Donald Trump (Republican
+  Party)"), from Wikidata.
+
+- [x] **No zoom-in when typing on iPhones** (survey D38, 2026-12-10, the user's report): on touch screens the
+  search box and trip fields use 16px text, so iOS no longer zooms the page in when they get focus.
+
 - [x] **News impact's list follows the selected country** (survey D36, 2026-12-04, the user's request): a
   "From" filter under Show narrows the list to the selected country (World with nothing selected, and the
   visitor can choose World). The card keeps its 10 newest and offers "See the other N stories in the News impact

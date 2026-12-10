@@ -9,6 +9,8 @@ import java.util.Map;
 import java.util.Optional;
 
 import io.github.jrpryer.worldinlayers.classify.Country;
+import io.github.jrpryer.worldinlayers.classify.GovernmentTypes;
+import io.github.jrpryer.worldinlayers.classify.GovernmentTypes.GovernmentType;
 import io.github.jrpryer.worldinlayers.classify.ReferenceLists;
 import io.github.jrpryer.worldinlayers.layers.CountrySection;
 import io.github.jrpryer.worldinlayers.layers.DataLayer;
@@ -26,30 +28,35 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
- * Everything the country focus panel shows: current leaders plus one section from every layer that has
- * something to say about the country at the chosen timeline position.
+ * Everything the country focus panel shows: its form of government and current leaders, plus one section from
+ * every layer that has something to say about the country at the chosen timeline position.
  */
 @RestController
 @RequestMapping("/api/countries")
 class CountryController {
 
-	record LeaderInfo(String name, List<String> roles, String wikidata) {
+	/** @param party e.g. "Republican Party" or "Independent"; null for monarchs and where Wikidata gives none */
+	record LeaderInfo(String name, List<String> roles, String wikidata, String party) {
 	}
 
 	/**
-	 * @param name     null for places that aren't sovereign states (e.g. Greenland); the map has their name
-	 * @param leaders  current heads of state/government; empty when looking at the past
-	 * @param sections one per layer that has data for this country
+	 * @param name       null for places that aren't sovereign states (e.g. Greenland); the map has their name
+	 * @param government today's form of government (CIA World Factbook); null when looking at the past or unknown
+	 * @param leaders    current heads of state/government; empty when looking at the past
+	 * @param sections   one per layer that has data for this country
 	 */
-	record CountryDetail(String iso, String name, List<LeaderInfo> leaders, List<CountrySection> sections) {
+	record CountryDetail(String iso, String name, GovernmentType government, List<LeaderInfo> leaders,
+			List<CountrySection> sections) {
 	}
 
 	private final ReferenceLists lists;
+	private final GovernmentTypes governments;
 	private final LayerRegistry registry;
 	private final Visibility visibility;
 
-	CountryController(ReferenceLists lists, LayerRegistry registry, Visibility visibility) {
+	CountryController(ReferenceLists lists, GovernmentTypes governments, LayerRegistry registry, Visibility visibility) {
 		this.lists = lists;
+		this.governments = governments;
 		this.registry = registry;
 		this.visibility = visibility;
 	}
@@ -90,8 +97,9 @@ class CountryController {
 		List<LeaderInfo> leaders = !position.isPresent() ? List.of() : lists.leaders().stream()
 				.filter(l -> l.countries().contains(code))
 				.filter(l -> !visibility.isHidden(Visibility.LEADERS, l.wikidata()))
-				.map(l -> new LeaderInfo(l.name(), l.roles(), l.wikidata()))
+				.map(l -> new LeaderInfo(l.name(), l.roles(), l.wikidata(), l.party()))
 				.toList();
+		GovernmentType government = position.isPresent() ? governments.of(code).orElse(null) : null;
 
 		YearMonth now = YearMonth.now(ZoneOffset.UTC);
 		List<CountrySection> sections = new ArrayList<>();
@@ -112,6 +120,6 @@ class CountryController {
 				// this layer has nothing for this time or option; leave its section out
 			}
 		}
-		return new CountryDetail(code, name, leaders, sections);
+		return new CountryDetail(code, name, government, leaders, sections);
 	}
 }

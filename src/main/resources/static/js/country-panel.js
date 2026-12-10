@@ -57,10 +57,35 @@ function table(rows) {
     }
     else {
       tr.insertCell().textContent = label;
-      tr.insertCell().textContent = value;
+      const cell = tr.insertCell();
+      if (value instanceof Node) {
+        cell.append(value); // e.g. a leader's name with their party
+      }
+      else {
+        cell.textContent = value;
+      }
     }
   }
   return t;
+}
+
+/** "Donald Trump (Republican Party)", the party smaller and muted. Monarchs and others with no party: the name alone. */
+function leaderName(leader) {
+  if (!leader.party) {
+    return leader.name;
+  }
+  const party = el('span', 'leader-party', `(${leader.party})`);
+  party.title = 'Party (Wikidata)';
+  const name = el('span', null, leader.name);
+  name.append(' ', party);
+  return name;
+}
+
+/** "constitutional federal republic" -> a line under the Leaders heading; the Factbook's whole text on hover. */
+function governmentLine(government) {
+  const line = el('p', 'leader-government', government.type.charAt(0).toUpperCase() + government.type.slice(1));
+  line.title = `Form of government, from the CIA World Factbook's final edition (2026)${government.full ? `: ${government.full}` : ''}`;
+  return line;
 }
 
 /** "1956-10-23" -> "23 Oct 1956"; a 1 January date reads as the year alone when that's all it means. */
@@ -718,10 +743,17 @@ export function createCountryPanel(root, {
       if (!info.iso) {
         parts.push(el('p', 'country-note', 'This area has no ISO country code, so no layer data is linked to it.'));
       }
-      if (detail?.leaders?.length) {
+      if (detail?.leaders?.length || detail?.government) {
         const section = el('section', 'country-section');
-        section.append(el('h3', null, 'Leaders'), table(detail.leaders.map((l) => [roleText(l.roles), l.name])));
-        cite('Leaders: Wikidata (CC0)');
+        section.append(el('h3', null, 'Leaders'));
+        if (detail.government) {
+          section.append(governmentLine(detail.government));
+          cite('Government type: CIA World Factbook, final edition 2026 (public domain)');
+        }
+        if (detail.leaders?.length) {
+          section.append(table(detail.leaders.map((l) => [roleText(l.roles), leaderName(l)])));
+          cite('Leaders and parties: Wikidata (CC0)');
+        }
         parts.push(section);
       }
       for (const s of ordered(detail?.sections || [], activeLayers)) {

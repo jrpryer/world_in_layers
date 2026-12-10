@@ -31,6 +31,7 @@ import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasItems;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.http.MediaType.APPLICATION_JSON;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -205,12 +206,25 @@ class ApiTest {
 	}
 
 	@Test
+	void countryDetailGivesTheFormOfGovernmentAndLeadersParties() throws Exception {
+		mvc.perform(get("/api/countries/CN"))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.government.type").value("communist party-led state"))
+				.andExpect(jsonPath("$.leaders[*].party").value(hasItem("Chinese Communist Party")));
+		// a Commonwealth realm: its monarch has no party
+		mvc.perform(get("/api/countries/GB"))
+				.andExpect(jsonPath("$.government.type").value("parliamentary constitutional monarchy; a Commonwealth realm"))
+				.andExpect(jsonPath("$.leaders[?(@.name == 'Charles III')].party").value(hasItem(nullValue())));
+	}
+
+	@Test
 	void countryDetailInThePastKeepsOnlyHistoricalData() throws Exception {
 		// 1980: no leaders, languages or news (present-day / last-12-months layers), but currency and population
 		// history, and that year's eruptions (Piton de la Fournaise, on France's Réunion)
 		mvc.perform(get("/api/countries/FR").param("at", "1980"))
 				.andExpect(status().isOk())
 				.andExpect(jsonPath("$.leaders").value(empty()))
+				.andExpect(jsonPath("$.government").doesNotExist())
 				.andExpect(jsonPath("$.sections[*].layerId").value(containsInAnyOrder("currency-areas", "population", "volcanoes")))
 				.andExpect(jsonPath("$.sections[?(@.layerId == 'currency-areas')].title").value(hasItem("Currencies in 1980")))
 				.andExpect(jsonPath("$.sections[?(@.layerId == 'currency-areas')].rows[0].label").value(hasItem("French Franc (FRF)")))

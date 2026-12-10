@@ -445,6 +445,12 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-head { display: flex; align-items: flex-start; gap: 10px; }
 .country-head h2 { font-size: 20px; line-height: 1.2; flex: 1; }
 .card-minimise { display: none; } /* phones only (small screens, below) */
+/* phones only: the tab at the left edge that brings back the search bar and Layers (small screens, below) */
+.panels-handle {
+  display: none; top: 12px; left: 0; width: 30px; height: 44px; padding: 0 0 2px;
+  align-items: center; justify-content: center; border-left: 0; border-radius: 0 10px 10px 0;
+  color: var(--ink); font: inherit; font-size: 24px; line-height: 1; cursor: pointer; z-index: 12;
+}
 /* flags keep their own proportions (Nepal's isn't a rectangle); a hairline separates white flags from the card */
 .flag { display: block; height: 18px; width: auto; max-width: 40px; object-fit: contain; border-radius: 2px; box-shadow: 0 0 0 1px var(--hairline); flex: none; }
 .flag-country { height: 24px; max-width: 54px; margin-top: 1px; }
@@ -539,6 +545,11 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 @media (hover: none) {
   .key-hint { display: none; } /* no keyboard on most touch screens */
 }
+/* iOS zooms the whole page in when a text box under 16px gets focus, and doesn't zoom back out.
+   Touch screens get 16px text boxes instead (pinch-zoom stays available, unlike maximum-scale=1). */
+@media (hover: none) and (pointer: coarse) {
+  .search input, .trip-edit input, .trip-add input { font-size: 16px; }
+}
 .country-meta { margin: 6px 0 0; color: var(--ink-2); font-size: 12px; display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .country-section { margin-top: 16px; }
 .country-section h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 6px; }
@@ -546,6 +557,9 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 .country-section td { padding: 4px 0; border-bottom: 1px solid var(--hairline); vertical-align: top; }
 .country-section td:last-child:not([colspan]) { text-align: right; color: var(--ink-2); padding-left: 12px; }
 .country-section .source { margin: 4px 0 0; font-size: 11px; color: var(--muted); }
+/* under the Leaders heading: the form of government, and each leader's party after their name */
+.leader-government { margin: 0 0 4px; font-size: 13px; color: var(--ink); }
+.leader-party { display: inline-block; font-size: 11px; color: var(--muted); } /* wraps whole onto the next line */
 .country-note { margin: 12px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--control); color: var(--ink-2); font-size: 12px; }
 /* a form's message stays out of sight until there is one */
 .country-note:empty { display: none; }
@@ -638,6 +652,13 @@ td[colspan] a:hover { text-decoration: underline; color: var(--accent); }
 @media (max-width: 760px) {
   .topbar { left: 12px; right: 12px; top: 12px; width: auto; }
   .layer-panel { left: 12px; right: 12px; top: 112px; width: auto; max-height: 45vh; }
+  /* folding Layers slides it and the search bar off to the left together; the › tab brings them back (main.js) */
+  .topbar, .layer-panel { transition: transform 0.25s ease, visibility 0s linear 0s; }
+  .panels-tucked .topbar, .panels-tucked .layer-panel {
+    transform: translateX(calc(-100% - 16px)); visibility: hidden;
+    transition: transform 0.25s ease, visibility 0s linear 0.25s;
+  }
+  .panels-tucked .panels-handle { display: flex; }
   .country-panel { left: 12px; right: 12px; top: auto; bottom: 12px; width: auto; max-height: 55vh; z-index: 15; }
   /* the card folds down to its title row, to see the map while clicking around; it stays folded (country-panel.js) */
   .card-minimise { display: inline-block; flex: none; }

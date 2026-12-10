@@ -435,6 +435,11 @@ function setCredits(mode) {
   document.addEventListener('pointerdown', (event) => {
     if (creditsMode && !box.contains(event.target) && !button.contains(event.target)) {
       setCredits(null);
+      // on a phone with Layers folded, the search bar stayed out only for this box: now it can slide away too,
+      // unless it's what was tapped
+      if (narrow() && $('layer-panel').classList.contains('collapsed') && !event.target.closest('.topbar')) {
+        tuckPanels(true);
+      }
     }
   }, true);
   document.addEventListener('wheel', (event) => {
@@ -2583,14 +2588,17 @@ for (const b of document.querySelectorAll('[data-theme-choice]')) {
 /**
  * Opens or closes the Layers panel. On a phone it and the card are never both open: opening Layers folds the
  * card for the time being, and closing Layers brings it back (unless the visitor folded it themselves).
+ * On a phone, closing Layers also slides it and the search bar off to the left (tuckPanels).
  */
 function setLayersCollapsed(collapsed) {
   const button = $('layer-panel-toggle');
   $('layer-panel').classList.toggle('collapsed', collapsed);
   button.setAttribute('aria-expanded', String(!collapsed));
-  button.title = collapsed ? 'Expand' : 'Collapse';
-  button.firstElementChild.textContent = collapsed ? '+' : '–';
+  button.title = collapsed ? 'Expand' : narrow() ? 'Hide search and layers' : 'Collapse';
+  button.firstElementChild.textContent = collapsed ? '+' : narrow() ? '‹' : '–';
   if (narrow()) {
+    // the sources box shown on arrival lives in the search bar, so the two stay out until it closes
+    tuckPanels(collapsed && !creditsMode);
     if (collapsed) {
       countryPanel.layersClosed();
     }
@@ -2600,7 +2608,17 @@ function setLayersCollapsed(collapsed) {
   }
 }
 
+/**
+ * On a phone, the search bar and Layers slide off to the left together (map.css, under .panels-tucked), leaving
+ * the › tab at the left edge, which brings both back.
+ */
+function tuckPanels(tucked) {
+  document.body.classList.toggle('panels-tucked', tucked);
+  $('panels-handle').setAttribute('aria-expanded', String(!tucked));
+}
+
 $('layer-panel-toggle').addEventListener('click', () => setLayersCollapsed(!$('layer-panel').classList.contains('collapsed')));
+$('panels-handle').addEventListener('click', () => setLayersCollapsed(false));
 
 /** On a phone, a selection folds the Layers panel away: the card that opens needs the room. */
 function makeRoomForCard() {

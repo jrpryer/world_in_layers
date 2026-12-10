@@ -2,6 +2,7 @@ package io.github.jrpryer.worldinlayers.classify;
 
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -41,16 +42,30 @@ public final class ReferenceListParser {
 		return out;
 	}
 
-	/** reference/political-leaders.yml: a {@code leaders} list of {@code name}, {@code aliases}, {@code countries}, {@code roles}, {@code wikidata}. */
+	/**
+	 * reference/political-leaders.yml: a {@code leaders} list of {@code name}, {@code aliases}, {@code countries},
+	 * {@code roles}, {@code wikidata} and an optional {@code party}.
+	 */
 	public List<Leader> parseLeaders(InputStream in, String source) {
 		List<Leader> out = new ArrayList<>();
 		for (Map<String, Object> row : rows(yaml.load(in), "leaders", source)) {
 			String name = requiredString(row, "name", source);
 			String where = source + " (" + name + ")";
 			out.add(new Leader(name, strings(row, "aliases", where), strings(row, "countries", where),
-					strings(row, "roles", where), requiredString(row, "wikidata", where)));
+					strings(row, "roles", where), requiredString(row, "wikidata", where), optionalString(row, "party")));
 		}
 		return out;
+	}
+
+	/** reference/government-types.yml: a {@code governments} list of {@code iso}, {@code type} and an optional {@code full}. */
+	public GovernmentTypes parseGovernmentTypes(InputStream in, String source) {
+		Map<String, GovernmentTypes.GovernmentType> byIso = new LinkedHashMap<>();
+		for (Map<String, Object> row : rows(yaml.load(in), "governments", source)) {
+			String iso = requiredString(row, "iso", source);
+			String where = source + " (" + iso + ")";
+			byIso.put(iso, new GovernmentTypes.GovernmentType(requiredString(row, "type", where), optionalString(row, "full")));
+		}
+		return new GovernmentTypes(byIso);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -79,6 +94,12 @@ public final class ReferenceListParser {
 			throw new IllegalArgumentException(source + ": missing '" + key + "'");
 		}
 		return value.toString();
+	}
+
+	/** The value, or null when it's missing or blank. */
+	private static String optionalString(Map<String, Object> map, String key) {
+		Object value = map.get(key);
+		return value == null || value.toString().isBlank() ? null : value.toString();
 	}
 
 	private static boolean bool(Map<String, Object> map, String key, boolean fallback) {

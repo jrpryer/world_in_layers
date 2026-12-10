@@ -66,6 +66,10 @@
     <div id="layer-list" class="layer-list"></div>
   </aside>
 
+  <!-- on a phone, folding Layers slides it and the search bar off to the left; this tab brings them back (main.js) -->
+  <button id="panels-handle" class="card panels-handle" type="button" aria-controls="layer-panel" aria-expanded="true"
+    aria-label="Show search and layers" title="Search and layers"><span aria-hidden="true">›</span></button>
+
   <aside id="country-panel" class="card country-panel" aria-label="Country details" aria-live="polite" hidden></aside>
 
   <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
